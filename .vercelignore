@@ -1,0 +1,15 @@
+# Keep Electron desktop backup and Cloud Run backend files out of Vercel frontend deployments
+electron/
+electron-builder.yml
+build-windows.bat
+release/
+server.ts
+src/db/
+src/server/
+src/middleware/
+src/lib/firebase-admin.ts
+supabase/
+.printdesk_temp_storage/
+.env
+.env.*
+!.env.example

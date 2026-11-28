@@ -1,0 +1,6 @@
+{
+  "name": "PrintDesk",
+  "description": "Cyber café print management system with operator desktop queue, QR customer upload portal, physical millimeter preview engine, and real-time job delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

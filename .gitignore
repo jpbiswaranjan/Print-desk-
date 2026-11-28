@@ -1,0 +1,13 @@
+node_modules/
+build/*
+!build/icon.ico
+!build/icon.png
+!build/installer.nsi
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.printdesk_temp_storage/
+release/

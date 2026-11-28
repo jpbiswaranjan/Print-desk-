@@ -1,0 +1,38 @@
+appId: com.printdesk.operator
+productName: PrintDesk
+copyright: Copyright © 2026 Jpbiswaranjan — PrintDesk
+asar: true
+directories:
+  output: release
+  buildResources: electron/win
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+win:
+  icon: electron/win/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  script: electron/win/installer.nsi
+  installerLanguages: en_US
+  artifactName: PrintDesk-Setup.exe
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PrintDesk
+  uninstallDisplayName: PrintDesk
+  installerIcon: electron/win/icon.ico
+  uninstallerIcon: electron/win/icon.ico
+  installerHeaderIcon: electron/win/icon.ico
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: PrintDesk-Portable.exe
