@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Copy,
   Database,
-  KeyRound,
   Loader2,
   Moon,
   Printer,
@@ -32,7 +30,6 @@ interface SettingsViewProps {
   onStationUpdated: (station: PcStationConfig) => void;
   onRefreshPrinters: () => Promise<void>;
   onRequestClearDocuments: () => void;
-  onRequestRotateQr: () => void;
   onRequestChangeDeviceBinding: () => void;
 }
 
@@ -49,7 +46,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onStationUpdated,
   onRefreshPrinters,
   onRequestClearDocuments,
-  onRequestRotateQr,
   onRequestChangeDeviceBinding,
 }) => {
   const [form, setForm] = useState({
@@ -96,7 +92,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSaving(true);
     setSavedMsg(null);
     setErrorMsg(null);
-    onOperatorUsernameChange(usernameDraft);
+    const cleanedName = usernameDraft.trim();
+    if (!cleanedName) {
+      setSaving(false);
+      setErrorMsg('Display name cannot be empty.');
+      return;
+    }
+    onOperatorUsernameChange(cleanedName);
     try {
       const updated = await saveStationSettings(station.pcId, {
         ...form,
@@ -260,8 +262,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onOperatorUsernameChange(usernameDraft);
-                    setSavedMsg('Saved operator display name locally.');
+                    const cleaned = usernameDraft.trim();
+                    if (!cleaned) {
+                      setSavedMsg(null);
+                      setErrorMsg('Display name cannot be empty.');
+                      return;
+                    }
+                    setErrorMsg(null);
+                    onOperatorUsernameChange(cleaned);
+                    setSavedMsg('Saved display name.');
                   }}
                   className="h-10 px-3.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141B28] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                 >
@@ -576,27 +585,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Wipe Temp Files (Keep History &amp; QR)
             </button>
           </div>
-        </div>
-
-        {/* Emergency QR Rotation (Separate from Normal Operations) */}
-        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              Emergency: Reset Permanent QR Upload Code
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Only use if {station.pcId}&apos;s printed counter QR link is being spammed remotely. This invalidates existing stickers and issues a new permanent QR code.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onRequestRotateQr}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 whitespace-nowrap shrink-0"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            Reset Permanent QR
-          </button>
         </div>
       </section>
     </div>

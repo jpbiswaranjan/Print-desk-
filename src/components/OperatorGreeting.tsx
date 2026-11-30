@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Pencil, X } from 'lucide-react';
 
 export const OPERATOR_USERNAME_STORAGE_KEY = 'printdesk_operator_username';
-export const DEFAULT_OPERATOR_USERNAME = 'Jpbiswaranjan';
+export const USERNAME_UPDATED_EVENT = 'printdesk:username-updated';
 
 export function getTimeBasedGreeting(date: Date = new Date()): string {
   const hour = date.getHours();
@@ -12,22 +12,34 @@ export function getTimeBasedGreeting(date: Date = new Date()): string {
   return 'Good night';
 }
 
-export function loadStoredOperatorUsername(): string {
+export function loadVisitorDisplayName(): string {
   try {
     const saved = localStorage.getItem(OPERATOR_USERNAME_STORAGE_KEY);
-    if (saved !== null) {
-      return saved.trim();
+    if (saved && saved.trim()) {
+      return saved.trim().slice(0, 40);
     }
   } catch {
     // ignore storage access errors
   }
-  return DEFAULT_OPERATOR_USERNAME;
+  return '';
+}
+
+export function hasCompletedVisitorOnboarding(): boolean {
+  return loadVisitorDisplayName().length > 0;
+}
+
+export function loadStoredOperatorUsername(): string {
+  return loadVisitorDisplayName();
 }
 
 export function saveStoredOperatorUsername(name: string): string {
-  const cleaned = name.trim().slice(0, 40);
+  const cleaned = name.trim().replace(/\s+/g, ' ').slice(0, 40);
+  if (!cleaned) {
+    return loadVisitorDisplayName();
+  }
   try {
     localStorage.setItem(OPERATOR_USERNAME_STORAGE_KEY, cleaned);
+    window.dispatchEvent(new Event(USERNAME_UPDATED_EVENT));
   } catch {
     // ignore storage access errors
   }
@@ -46,6 +58,7 @@ export const OperatorGreeting: React.FC<OperatorGreetingProps> = ({
   const [greeting, setGreeting] = useState<string>(() => getTimeBasedGreeting());
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(username);
+  const [error, setError] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -74,12 +87,20 @@ export const OperatorGreeting: React.FC<OperatorGreetingProps> = ({
   const formattedGreeting = trimmedName ? `${greeting}, ${trimmedName}` : greeting;
 
   const commitEdit = () => {
-    onUsernameChange(draft);
+    const cleaned = draft.trim();
+    if (!cleaned) {
+      setError(true);
+      inputRef.current?.focus();
+      return;
+    }
+    setError(false);
+    onUsernameChange(cleaned);
     setEditing(false);
   };
 
   const cancelEdit = () => {
     setDraft(username);
+    setError(false);
     setEditing(false);
   };
 
@@ -97,13 +118,20 @@ export const OperatorGreeting: React.FC<OperatorGreetingProps> = ({
           type="text"
           maxLength={40}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (error && e.target.value.trim()) setError(false);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') cancelEdit();
           }}
-          placeholder="Display name"
+          placeholder="Your name"
           aria-label="Edit display name"
-          className="h-8 w-36 sm:w-44 px-2.5 text-xs font-medium rounded-md bg-slate-50 dark:bg-[#0D1117] border border-slate-300 dark:border-[#2B3950] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+          className={`h-8 w-36 sm:w-44 px-2.5 text-xs font-medium rounded-md bg-slate-50 dark:bg-[#0D1117] border text-slate-900 dark:text-slate-100 focus:outline-none ${
+            error
+              ? 'border-red-500 focus:border-red-500'
+              : 'border-slate-300 dark:border-[#2B3950] focus:border-blue-600'
+          }`}
         />
         <button
           type="submit"
@@ -136,7 +164,7 @@ export const OperatorGreeting: React.FC<OperatorGreetingProps> = ({
           {formattedGreeting}
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-          Welcome back to PrintDesk.
+          Welcome back to PrintDesk
         </div>
       </div>
       <button

@@ -58,7 +58,6 @@ import {
   getPublicUploadOrigin,
   getWebSocketUrl,
   registerNewStation,
-  rotateStationQrLink,
   saveStationSettings,
   sendStationHeartbeat,
   updateJobStatus,
@@ -78,12 +77,14 @@ import { DeviceRegistrationPanel } from '../components/DeviceRegistrationPanel';
 import { PrintDeskLogo } from '../components/PrintDeskLogo';
 import {
   OperatorGreeting,
+  USERNAME_UPDATED_EVENT,
   loadStoredOperatorUsername,
   saveStoredOperatorUsername,
 } from '../components/OperatorGreeting';
 
 interface OperatorDashboardProps {
   onOpenCustomerPreview: (pcId: string, uploadCode: string) => void;
+  onNavigateAdmin?: () => void;
 }
 
 type NavSection = 'queue' | 'station_qr' | 'local_import' | 'printers' | 'settings';
@@ -119,6 +120,7 @@ function isHistoryStatus(status: JobStatus): boolean {
 
 export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   onOpenCustomerPreview,
+  onNavigateAdmin,
 }) => {
   const [deviceIdentity, setDeviceIdentity] = useState<DeviceIdentityInfo | null>(null);
   const [identityResolved, setIdentityResolved] = useState(false);
@@ -186,7 +188,6 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   }>({ open: false, mode: 'document', files: [] });
   const [confirmClearDocuments, setConfirmClearDocuments] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
-  const [confirmRotateQr, setConfirmRotateQr] = useState(false);
   const [confirmRemoveJob, setConfirmRemoveJob] = useState<PrintJobRecord | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -229,6 +230,16 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   const handleOperatorUsernameChange = useCallback((nextName: string) => {
     const saved = saveStoredOperatorUsername(nextName);
     setOperatorUsername(saved);
+  }, []);
+
+  useEffect(() => {
+    const syncName = () => setOperatorUsername(loadStoredOperatorUsername());
+    window.addEventListener(USERNAME_UPDATED_EVENT, syncName);
+    window.addEventListener('storage', syncName);
+    return () => {
+      window.removeEventListener(USERNAME_UPDATED_EVENT, syncName);
+      window.removeEventListener('storage', syncName);
+    };
   }, []);
 
   // Clear all station-scoped in-memory state atomically so switching stations NEVER mixes queues or printers
@@ -969,24 +980,6 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
     }
   };
 
-  const handleRotatePermanentQr = async () => {
-    if (!station) return;
-    setConfirmRotateQr(false);
-    try {
-      const updated = await rotateStationQrLink(station.pcId);
-      setStation(updated);
-      showToast(
-        'info',
-        `Issued a new permanent QR code for ${station.pcId}. Old printed stickers are now invalidated.`
-      );
-    } catch (err: unknown) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Unable to reset permanent QR.'
-      );
-    }
-  };
-
   const handleCancelJob = async (job: PrintJobRecord) => {
     try {
       const updated = await updateJobStatus(job.pcId, job.jobId, { status: 'cancelled' });
@@ -1427,6 +1420,23 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               </button>
             )}
           </div>
+
+          {onNavigateAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onNavigateAdmin();
+              }}
+              className="mt-2.5 w-full h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182132] inline-flex items-center justify-between transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Admin Console
+              </span>
+              <span className="font-mono text-[10px] opacity-75">/admin</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -2423,7 +2433,6 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                   }}
                   onRefreshPrinters={refreshPrinters}
                   onRequestClearDocuments={() => setConfirmClearDocuments(true)}
-                  onRequestRotateQr={() => setConfirmRotateQr(true)}
                   onRequestChangeDeviceBinding={() => {
                     setRegistrationError(null);
                     setRegistrationMode(true);
@@ -2486,16 +2495,6 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
         destructive
         onCancel={() => setConfirmClearHistory(false)}
         onConfirm={() => void handleConfirmClearHistory()}
-      />
-
-      <ConfirmDialog
-        open={confirmRotateQr}
-        title={`Reset Permanent QR for ${activePcId}?`}
-        description={`Only do this if ${activePcId}'s printed counter QR link was leaked or abused. Existing QR stickers will stop working immediately and a new permanent QR code will be issued.`}
-        confirmLabel="Reset Permanent QR"
-        destructive
-        onCancel={() => setConfirmRotateQr(false)}
-        onConfirm={() => void handleRotatePermanentQr()}
       />
 
       <ConfirmDialog

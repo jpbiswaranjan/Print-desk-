@@ -815,3 +815,116 @@ export async function runExpiredFileCleanup(): Promise<{
     return { expiredDeleted: 0, expiredFailed: 0 };
   }
 }
+
+export async function listAllRecentJobs(limit = 50): Promise<PrintJobRecord[]> {
+  const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+  try {
+    const jobRows = await db
+      .select()
+      .from(stationPrintJobs)
+      .orderBy(desc(stationPrintJobs.submittedAt))
+      .limit(safeLimit);
+
+    if (jobRows.length === 0) return [];
+    const jobIds = jobRows.map((j) => j.jobId);
+    const fileRows = await db
+      .select()
+      .from(stationJobFiles)
+      .where(inArray(stationJobFiles.jobId, jobIds));
+
+    const filesByJob = new Map<string, Array<typeof stationJobFiles.$inferSelect>>();
+    for (const file of fileRows) {
+      const list = filesByJob.get(file.jobId) || [];
+      list.push(file);
+      filesByJob.set(file.jobId, list);
+    }
+
+    return jobRows.map((row) => mapJob(row, filesByJob.get(row.jobId) || []));
+  } catch (error) {
+    console.error('Database query failed in listAllRecentJobs:', error);
+    throw new Error('Failed to load cross-station print jobs.', { cause: error });
+  }
+}
+
+export async function getAdminSystemCounts(): Promise<{
+  totalJobs: number;
+  pendingJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  activeTempFiles: number;
+}> {
+  try {
+    const [allJobs, activeFiles] = await Promise.all([
+      db.select({ status: stationPrintJobs.status }).from(stationPrintJobs),
+      db
+        .select({ fileId: stationJobFiles.fileId })
+        .from(stationJobFiles)
+        .where(isNull(stationJobFiles.deletedAt)),
+    ]);
+
+    let pendingJobs = 0;
+    let completedJobs = 0;
+    let failedJobs = 0;
+
+    for (const j of allJobs) {
+      if (j.status === 'receiving' || j.status === 'pending_review' || j.status === 'printing') {
+        pendingJobs += 1;
+      } else if (j.status === 'completed') {
+        completedJobs += 1;
+      } else if (j.status === 'failed' || j.status === 'cancelled') {
+        failedJobs += 1;
+      }
+    }
+
+    return {
+      totalJobs: allJobs.length,
+      pendingJobs,
+      completedJobs,
+      failedJobs,
+      activeTempFiles: activeFiles.length,
+    };
+  } catch (error) {
+    console.error('Database query failed in getAdminSystemCounts:', error);
+    throw new Error('Failed to compute system metrics.', { cause: error });
+  }
+}
+
+export async function deleteStationById(rawPcId: string): Promise<{
+  deleted: boolean;
+  deletedFiles: number;
+  error?: string;
+}> {
+  const pcId = sanitizePcId(rawPcId);
+  if (!pcId || pcId.length < 2) {
+    return { deleted: false, deletedFiles: 0, error: 'Invalid PC station ID.' };
+  }
+  try {
+    const existing = await db
+      .select({ pcId: pcStations.pcId })
+      .from(pcStations)
+      .where(eq(pcStations.pcId, pcId))
+      .limit(1);
+
+    if (!existing[0]) {
+      return { deleted: false, deletedFiles: 0, error: 'Station not found.' };
+    }
+
+    const jobs = await db
+      .select({ jobId: stationPrintJobs.jobId })
+      .from(stationPrintJobs)
+      .where(eq(stationPrintJobs.pcId, pcId));
+
+    let deletedFiles = 0;
+    if (jobs.length > 0) {
+      const wipe = await wipeFilesForJobs(jobs.map((j) => j.jobId));
+      deletedFiles = wipe.deletedCount;
+    }
+
+    await db.delete(pcStations).where(eq(pcStations.pcId, pcId));
+    return { deleted: true, deletedFiles };
+  } catch (error) {
+    console.error('Database query failed in deleteStationById:', error);
+    throw new Error('Failed to delete counter station.', { cause: error });
+  }
+}
+

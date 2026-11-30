@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import {
+  CO_DEVELOPER_PORTRAIT_PATH,
   CREATOR_PORTRAIT_PATH,
   PRINTDESK_OFFICIAL_LOGO_PATH,
   PrintDeskLogo,
   resolvePublicAssetUrl,
 } from './PrintDeskLogo';
+import { getTimeBasedGreeting } from './OperatorGreeting';
 
-export { CREATOR_PORTRAIT_PATH, PRINTDESK_OFFICIAL_LOGO_PATH };
+export { CO_DEVELOPER_PORTRAIT_PATH, CREATOR_PORTRAIT_PATH, PRINTDESK_OFFICIAL_LOGO_PATH };
 
 type TransitionPhase =
   | 'idle'
@@ -16,18 +18,52 @@ type TransitionPhase =
   | 'logo_focus'
   | 'revealing_dashboard';
 
+interface DeveloperProfile {
+  id: string;
+  name: string;
+  role: string;
+  initials: string;
+  photoPath: string;
+  objectPosition: string;
+  alt: string;
+}
+
+const DEVELOPERS: DeveloperProfile[] = [
+  {
+    id: 'jpbiswaranjan',
+    name: 'Jpbiswaranjan',
+    role: 'Creator & Developer',
+    initials: 'JP',
+    photoPath: CREATOR_PORTRAIT_PATH,
+    objectPosition: 'object-center',
+    alt: 'Jpbiswaranjan, creator and developer of PrintDesk',
+  },
+  {
+    id: 'nihar-ranjan-das',
+    name: 'Nihar Ranjan Das',
+    role: 'Developer',
+    initials: 'ND',
+    photoPath: CO_DEVELOPER_PORTRAIT_PATH,
+    objectPosition: 'object-top',
+    alt: 'Nihar Ranjan Das, developer of PrintDesk',
+  },
+];
+
 interface CreatorIntroScreenProps {
+  visitorName?: string;
   onBeginEnter: () => void;
   onRevealDashboard: () => void;
   onContinue: () => void;
 }
 
 export const CreatorIntroScreen: React.FC<CreatorIntroScreenProps> = ({
+  visitorName = '',
   onBeginEnter,
   onRevealDashboard,
   onContinue,
 }) => {
   const [phase, setPhase] = useState<TransitionPhase>('idle');
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const startedRef = useRef(false);
   const timersRef = useRef<number[]>([]);
 
@@ -44,27 +80,22 @@ export const CreatorIntroScreen: React.FC<CreatorIntroScreenProps> = ({
     if (startedRef.current) return;
     startedRef.current = true;
 
-    // 1. Subtle button press response
     setPhase('pressing');
 
-    // 2. Button exits + creator photo & intro text fade out smoothly; begin mounting dashboard underneath
     const t1 = window.setTimeout(() => {
       setPhase('exiting_content');
       onBeginEnter();
     }, 120);
 
-    // 3. Official PrintDesk logo becomes brief visual focus with subtle scale
     const t2 = window.setTimeout(() => {
       setPhase('logo_focus');
     }, 420);
 
-    // 4. Smoothly crossfade out overlay while dashboard fades in cleanly underneath
     const t3 = window.setTimeout(() => {
       setPhase('revealing_dashboard');
       onRevealDashboard();
     }, 880);
 
-    // 5. Unmount overlay once crossfade finishes
     const t4 = window.setTimeout(() => {
       onContinue();
     }, 1220);
@@ -77,97 +108,154 @@ export const CreatorIntroScreen: React.FC<CreatorIntroScreenProps> = ({
   const showLogoFocusStage = phase === 'logo_focus' || phase === 'revealing_dashboard';
   const isRevealingDashboard = phase === 'revealing_dashboard';
 
+  const cleanedVisitor = visitorName.trim();
+  const greetingPrefix = getTimeBasedGreeting();
+
   return (
     <div
-      className={`fixed inset-0 z-50 bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-300 ease-out ${
+      className={`fixed inset-0 z-50 bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 overflow-y-auto transition-opacity duration-300 ease-out ${
         isRevealingDashboard ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {/* Main Creator Introduction Card */}
-      <main
-        aria-label="Welcome to PrintDesk"
-        className={`w-full max-w-4xl bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-2xl overflow-hidden shadow-sm grid grid-cols-1 md:grid-cols-12 transition-[opacity,transform] duration-300 ease-out ${
-          showLogoFocusStage
-            ? 'opacity-0 scale-[0.97] pointer-events-none'
-            : 'opacity-100 scale-100'
-        }`}
-      >
-        {/* Left Column: Creator Portrait (Exact Uploaded Photo, Natural 3:4 Framing) */}
-        <div
-          className={`md:col-span-5 bg-slate-100 dark:bg-[#0E131D] border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#243044] flex items-center justify-center p-4 sm:p-5 transition-[opacity,transform] duration-300 ease-out ${
-            isExitingContent ? 'opacity-0 -translate-y-1.5 scale-[0.985]' : 'opacity-100 translate-y-0 scale-100'
+      <div className="min-h-full w-full flex items-center justify-center p-4 sm:p-6 lg:p-8">
+        {/* Main Welcome & Developers Container */}
+        <main
+          aria-label="Welcome to PrintDesk"
+          className={`w-full max-w-5xl bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-2xl overflow-hidden shadow-sm transition-[opacity,transform] duration-300 ease-out ${
+            showLogoFocusStage
+              ? 'opacity-0 scale-[0.97] pointer-events-none'
+              : 'opacity-100 scale-100'
           }`}
         >
-          <div className="w-full max-w-[320px] md:max-w-none aspect-[3/4] rounded-xl overflow-hidden border border-slate-200 dark:border-[#243044] bg-slate-200 dark:bg-[#111722]">
-            <img
-              src={resolvePublicAssetUrl(CREATOR_PORTRAIT_PATH)}
-              alt="Jpbiswaranjan, creator of PrintDesk"
-              className="w-full h-full object-cover object-center block"
-              loading="eager"
-              decoding="async"
-            />
-          </div>
-        </div>
-
-        {/* Right Column: Official PrintDesk Logo, Creator Intro & Action */}
-        <div className="md:col-span-7 p-6 sm:p-9 lg:p-10 flex flex-col justify-between gap-7">
-          {/* Official PrintDesk Logo & App Name (Exact Supplied Image Asset) */}
-          <div
-            className={`flex items-center gap-3.5 transition-[opacity,transform] duration-300 ease-out ${
-              showLogoFocusStage ? 'opacity-0 scale-95' : 'opacity-100 scale-100'
-            }`}
-          >
-            <PrintDeskLogo size="md" />
-            <div>
-              <div className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-none">
-                PrintDesk
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Cyber Café Print Management
+          {/* Top Brand & Personalized Welcome Header */}
+          <div className="px-6 sm:px-8 lg:px-10 pt-6 sm:pt-8 pb-6 border-b border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div
+              className={`flex items-center gap-3.5 transition-[opacity,transform] duration-300 ease-out ${
+                showLogoFocusStage ? 'opacity-0 scale-95' : 'opacity-100 scale-100'
+              }`}
+            >
+              <PrintDeskLogo size="md" />
+              <div>
+                <div className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                  PrintDesk
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Cyber Café Print Management
+                </div>
               </div>
             </div>
+
+            {cleanedVisitor && (
+              <div
+                className={`text-sm font-medium text-slate-600 dark:text-slate-300 transition-opacity duration-200 ${
+                  isExitingContent ? 'opacity-0' : 'opacity-100'
+                }`}
+              >
+                {greetingPrefix},{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {cleanedVisitor}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Main Introduction Content */}
+          {/* Core Welcome Copy + Balanced Dual Developer Profiles */}
           <div
-            className={`space-y-5 transition-[opacity,transform] duration-300 ease-out ${
+            className={`px-6 sm:px-8 lg:px-10 py-6 sm:py-8 space-y-7 transition-[opacity,transform] duration-300 ease-out ${
               isExitingContent ? 'opacity-0 -translate-y-1.5' : 'opacity-100 translate-y-0'
             }`}
           >
-            <div className="space-y-2">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-                Welcome to PrintDesk
+            {/* Welcome Headline & Vision */}
+            <div className="max-w-3xl space-y-3">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight text-balance">
+                {cleanedVisitor ? `Welcome, ${cleanedVisitor}!` : 'Welcome to PrintDesk'}
               </h1>
-              <p className="text-sm sm:text-[15px] font-semibold text-blue-600 dark:text-blue-400">
-                Created by Jpbiswaranjan
-              </p>
-            </div>
-
-            <blockquote className="p-4 sm:p-5 rounded-xl bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#243044] border-l-4 border-l-blue-600">
-              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-200">
+              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-600 dark:text-slate-300">
                 &ldquo;Built with a vision to make document handling and printing simpler, smarter,
                 and more convenient.&rdquo;
               </p>
-            </blockquote>
+            </div>
 
-            <p className="text-sm text-slate-600 dark:text-slate-400">Thanks for being here.</p>
+            {/* Meet the Developers — Two Equal Developer Cards */}
+            <section aria-labelledby="developers-heading" className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-3 border-b border-slate-200 dark:border-[#243044]">
+                <div>
+                  <h2
+                    id="developers-heading"
+                    className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white"
+                  >
+                    Meet the Developers
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                    Built together by two developers collaborating to make everyday printing
+                    effortless and reliable.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6">
+                {DEVELOPERS.map((dev) => {
+                  const hasImageError = Boolean(failedImages[dev.id]);
+                  return (
+                    <article
+                      key={dev.id}
+                      className="group rounded-xl bg-slate-50 dark:bg-[#0E131D] border border-slate-200 dark:border-[#243044] hover:border-blue-500/45 dark:hover:border-blue-400/45 transition-[transform,border-color] duration-200 ease-out hover:-translate-y-0.5 overflow-hidden flex flex-col"
+                    >
+                      <div className="w-full aspect-[4/3] sm:aspect-[4/4] max-h-[300px] bg-slate-200 dark:bg-[#111722] overflow-hidden relative">
+                        {!hasImageError ? (
+                          <img
+                            src={resolvePublicAssetUrl(dev.photoPath)}
+                            alt={dev.alt}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedImages((prev) => ({ ...prev, [dev.id]: true }))
+                            }
+                            className={`w-full h-full object-cover ${dev.objectPosition} block transition-transform duration-300 ease-out group-hover:scale-[1.02]`}
+                            loading="eager"
+                            decoding="async"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 dark:bg-[#141B28] text-slate-500 dark:text-slate-400 gap-2">
+                            <div className="w-16 h-16 rounded-full bg-slate-200 dark:bg-[#1E293B] border border-slate-300 dark:border-[#2B3950] flex items-center justify-center text-lg font-bold text-slate-700 dark:text-slate-200">
+                              {dev.initials}
+                            </div>
+                            <span className="text-xs font-medium">Developer Portrait</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="px-5 py-4 flex items-center justify-between gap-3 border-t border-slate-200 dark:border-[#243044]">
+                        <div className="min-w-0">
+                          <h3 className="text-base font-bold tracking-tight text-slate-900 dark:text-white truncate">
+                            {dev.name}
+                          </h3>
+                          <p className="text-xs sm:text-sm font-medium text-blue-600 dark:text-blue-400 mt-0.5">
+                            {dev.role}
+                          </p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
           </div>
 
-          {/* Primary Action Bar */}
+          {/* Primary Action Footer */}
           <div
-            className={`pt-4 border-t border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-[opacity,transform] duration-250 ease-out ${
+            className={`px-6 sm:px-8 lg:px-10 py-5 bg-slate-50/70 dark:bg-[#111722] border-t border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-[opacity,transform] duration-250 ease-out ${
               isExitingContent ? 'opacity-0 translate-y-2' : 'opacity-100 translate-y-0'
             }`}
           >
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Ready to open your counter workspace
-            </div>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+              Thanks for being here. Ready to open your counter workspace.
+            </p>
             <button
               type="button"
               onClick={handleEnter}
               disabled={phase !== 'idle'}
               autoFocus
-              className={`inline-flex items-center justify-center gap-2 h-11 px-6 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-[transform,opacity,background-color] duration-150 ease-out cursor-pointer shrink-0 disabled:cursor-default ${
+              className={`inline-flex items-center justify-center gap-2 h-11 px-6 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-[transform,opacity,background-color] duration-150 ease-out cursor-pointer shrink-0 whitespace-nowrap disabled:cursor-default ${
                 phase === 'pressing'
                   ? 'scale-[0.95] bg-blue-700'
                   : isExitingContent
@@ -183,8 +271,8 @@ export const CreatorIntroScreen: React.FC<CreatorIntroScreenProps> = ({
               />
             </button>
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
 
       {/* Brief Centered Official PrintDesk Logo Focus Stage */}
       <div

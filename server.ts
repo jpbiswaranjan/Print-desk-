@@ -15,10 +15,13 @@ import {
   countPendingJobsForStation,
   createPrintJobRecord,
   deleteJobAndFiles,
+  deleteStationById,
   findJobByClientRequestId,
+  getAdminSystemCounts,
   getJobWithFiles,
   getPrivateFileRecord,
   getStationById,
+  listAllRecentJobs,
   listStationJobs,
   listStationsSummary,
   recordStationHeartbeat,
@@ -30,6 +33,12 @@ import {
   validatePublicStationAccess,
   wipeFilesForJobs,
 } from './src/server/repository.ts';
+import {
+  extractBearerToken,
+  requireAdmin,
+  verifyAdminIdentity,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 import {
   ALLOWED_MIME_TYPES,
   ensureStorageRoot,
@@ -227,6 +236,179 @@ app.get('/api/health', async (_req, res) => {
       error: 'Cloud database is currently unreachable.',
       timestamp: new Date().toISOString(),
     });
+  }
+});
+
+// ============================================================================
+// Protected Admin Console Routes (Verified Server-Side via Firebase Auth)
+// ============================================================================
+app.get('/api/admin/me', async (req, res) => {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({
+      authenticated: false,
+      isAdmin: false,
+      error: 'Administrator sign-in required.',
+    });
+  }
+  try {
+    const { decoded, isAdmin } = await verifyAdminIdentity(token);
+    if (!isAdmin) {
+      return res.status(403).json({
+        authenticated: true,
+        isAdmin: false,
+        email: decoded.email || null,
+        name: decoded.name || null,
+        error: 'This account does not have administrator access.',
+      });
+    }
+    return res.json({
+      authenticated: true,
+      isAdmin: true,
+      uid: decoded.uid,
+      email: decoded.email || null,
+      name: decoded.name || null,
+    });
+  } catch {
+    return res.status(401).json({
+      authenticated: false,
+      isAdmin: false,
+      error: 'Session expired or invalid. Please sign in again.',
+    });
+  }
+});
+
+app.get('/api/admin/overview', requireAdmin, async (req: AuthRequest, res) => {
+  const start = Date.now();
+  try {
+    await db.execute(sql`SELECT 1`);
+    const dbLatencyMs = Date.now() - start;
+    const [stations, counts, recentJobs] = await Promise.all([
+      listStationsSummary(isStationSocketOnline),
+      getAdminSystemCounts(),
+      listAllRecentJobs(40),
+    ]);
+
+    let activeWebSocketConnections = 0;
+    for (const set of stationSockets.values()) {
+      for (const ws of set) {
+        if (ws.readyState === WebSocket.OPEN) activeWebSocketConnections += 1;
+      }
+    }
+
+    return res.json({
+      admin: {
+        email: req.user?.email || null,
+        name: req.user?.name || null,
+      },
+      health: {
+        ok: true,
+        database: 'connected',
+        latencyMs: dbLatencyMs,
+        activeWebSocketConnections,
+        strictCorsConfigured: HAS_STRICT_CORS_ALLOWLIST,
+        timestamp: new Date().toISOString(),
+      },
+      counts: {
+        ...counts,
+        totalStations: stations.length,
+        onlineStations: stations.filter((s) => s.isOnline).length,
+      },
+      stations,
+      recentJobs,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unable to load admin overview.';
+    return res.status(503).json({ error: message });
+  }
+});
+
+app.post('/api/admin/stations/:pcId/toggle-uploads', requireAdmin, async (req, res) => {
+  try {
+    const pcId = sanitizePcId(String(req.params.pcId));
+    const enabled = Boolean(req.body?.uploadsEnabled);
+    const updated = await updateStationSettings(pcId, isStationSocketOnline(pcId), {
+      uploadsEnabled: enabled,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'PC station not found.' });
+    }
+    broadcastToStation(pcId, 'station:updated', updated);
+    return res.json({ station: updated });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to update station upload status.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/admin/stations/:pcId/rotate-qr', requireAdmin, async (req, res) => {
+  try {
+    const pcId = sanitizePcId(String(req.params.pcId));
+    const updated = await rotatePermanentUploadCode(pcId, isStationSocketOnline(pcId));
+    if (!updated) {
+      return res.status(404).json({ error: 'PC station not found.' });
+    }
+    broadcastToStation(pcId, 'station:updated', updated);
+    return res.json({ station: updated });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to rotate permanent QR code.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/admin/stations/:pcId/clear-documents', requireAdmin, async (req, res) => {
+  try {
+    const pcId = sanitizePcId(String(req.params.pcId));
+    const result = await clearAllStationDocuments(pcId);
+    if (result.failedFiles > 0) {
+      return res.status(500).json({
+        error: `Failed to delete ${result.failedFiles} file(s): ${result.errors.join('; ')}`,
+        result,
+      });
+    }
+    const jobs = await listStationJobs(pcId);
+    broadcastToStation(pcId, 'queue:synced', jobs);
+    return res.json({ ok: true, result });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to wipe station documents.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+app.delete('/api/admin/stations/:pcId', requireAdmin, async (req, res) => {
+  try {
+    const pcId = sanitizePcId(String(req.params.pcId));
+    const result = await deleteStationById(pcId);
+    if (!result.deleted) {
+      return res.status(result.error === 'Station not found.' ? 404 : 400).json({
+        error: result.error || 'Failed to delete station.',
+      });
+    }
+    const sockets = stationSockets.get(pcId);
+    if (sockets) {
+      for (const ws of sockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      stationSockets.delete(pcId);
+    }
+    return res.json({ ok: true, pcId, deletedFiles: result.deletedFiles });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to delete counter station.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/admin/cleanup-expired', requireAdmin, async (_req, res) => {
+  try {
+    const result = await runExpiredFileCleanup();
+    return res.json({ ok: true, ...result });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Expired file cleanup failed.';
+    return res.status(500).json({ error: message });
   }
 });
 
@@ -554,8 +736,8 @@ app.patch('/api/stations/:pcId/settings', async (req, res) => {
   }
 });
 
-// Explicit emergency-only QR link rotation (never called automatically)
-app.post('/api/stations/:pcId/rotate-qr', async (req, res) => {
+// Emergency QR link rotation is strictly admin-authorized
+app.post('/api/stations/:pcId/rotate-qr', requireAdmin, async (req, res) => {
   try {
     const pcId = sanitizePcId(String(req.params.pcId));
     const updated = await rotatePermanentUploadCode(pcId, isStationSocketOnline(pcId));

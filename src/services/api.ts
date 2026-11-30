@@ -131,16 +131,22 @@ export async function checkBackendHealth(): Promise<HealthResponse> {
       cache: 'no-store',
       signal: controller.signal,
     });
+    const contentType = res.headers.get('content-type') || '';
     const text = await res.text();
     try {
       return JSON.parse(text) as HealthResponse;
     } catch {
+      const htmlFallback =
+        contentType.includes('text/html') || text.trim().startsWith('<!');
       return {
         ok: false,
         database: 'offline',
         uploadService: 'unavailable',
         timestamp: new Date().toISOString(),
-        error: `Cloud backend returned HTTP ${res.status}`,
+        error:
+          htmlFallback && !getApiOrigin()
+            ? 'Cloud backend URL is not configured. Set VITE_PRINTDESK_BACKEND_URL to your Google Cloud Run backend URL.'
+            : `Cloud backend returned HTTP ${res.status}`,
       };
     }
   } catch {
@@ -500,3 +506,148 @@ export function submitCustomerUploadJob(params: {
     xhr.send(form);
   });
 }
+
+// ============================================================================
+// Server-Authorized Admin Console API (Requires Verified Firebase Bearer Token)
+// ============================================================================
+export interface AdminSessionStatus {
+  authenticated: boolean;
+  isAdmin: boolean;
+  uid?: string;
+  email?: string | null;
+  name?: string | null;
+  error?: string;
+}
+
+export interface AdminOverviewResponse {
+  admin: {
+    email: string | null;
+    name: string | null;
+  };
+  health: {
+    ok: boolean;
+    database: string;
+    latencyMs: number;
+    activeWebSocketConnections: number;
+    strictCorsConfigured: boolean;
+    timestamp: string;
+  };
+  counts: {
+    totalStations: number;
+    onlineStations: number;
+    totalJobs: number;
+    pendingJobs: number;
+    completedJobs: number;
+    failedJobs: number;
+    activeTempFiles: number;
+  };
+  stations: PcStationSummary[];
+  recentJobs: PrintJobRecord[];
+}
+
+export async function fetchAdminSession(idToken: string): Promise<AdminSessionStatus> {
+  const res = await fetch(apiUrl('/api/admin/me'), {
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  const text = await res.text();
+  try {
+    const data = JSON.parse(text) as AdminSessionStatus;
+    return data;
+  } catch {
+    return {
+      authenticated: false,
+      isAdmin: false,
+      error: `Unable to verify administrator session (HTTP ${res.status}).`,
+    };
+  }
+}
+
+export async function fetchAdminOverview(idToken: string): Promise<AdminOverviewResponse> {
+  const res = await fetch(apiUrl('/api/admin/overview'), {
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  return parseJson<AdminOverviewResponse>(res);
+}
+
+export async function adminToggleStationUploads(
+  idToken: string,
+  pcId: string,
+  uploadsEnabled: boolean
+): Promise<PcStationConfig> {
+  const res = await fetch(
+    apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/toggle-uploads`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ uploadsEnabled }),
+    }
+  );
+  const data = await parseJson<{ station: PcStationConfig }>(res);
+  return data.station;
+}
+
+export async function adminRotateStationQr(
+  idToken: string,
+  pcId: string
+): Promise<PcStationConfig> {
+  const res = await fetch(apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/rotate-qr`), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  const data = await parseJson<{ station: PcStationConfig }>(res);
+  return data.station;
+}
+
+export async function adminClearStationDocuments(
+  idToken: string,
+  pcId: string
+): Promise<{ clearedJobs: number; deletedFiles: number }> {
+  const res = await fetch(
+    apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/clear-documents`),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+  const data = await parseJson<{ result: { clearedJobs: number; deletedFiles: number } }>(res);
+  return data.result;
+}
+
+export async function adminDeleteStation(
+  idToken: string,
+  pcId: string
+): Promise<{ pcId: string; deletedFiles: number }> {
+  const res = await fetch(apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}`), {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  return parseJson<{ pcId: string; deletedFiles: number }>(res);
+}
+
+export async function adminTriggerExpiredCleanup(
+  idToken: string
+): Promise<{ expiredDeleted: number; expiredFailed: number }> {
+  const res = await fetch(apiUrl('/api/admin/cleanup-expired'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  return parseJson<{ expiredDeleted: number; expiredFailed: number }>(res);
+}
+

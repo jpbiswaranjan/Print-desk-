@@ -5,6 +5,10 @@ export const PRINTDESK_OFFICIAL_LOGO_PATH =
 
 export const CREATOR_PORTRAIT_PATH = '/assets/aistudio/image_fee29187.png';
 
+// Easy-to-replace portrait asset path for Developer 2 (Nihar Ranjan Das)
+export const CO_DEVELOPER_PORTRAIT_PATH =
+  '/assets/aistudio/photo_2026-11-30_21-41-12_3f359eaa.jpg';
+
 /**
  * Resolves static assets copied from public/ into dist/ so they load reliably
  * on HTTP/HTTPS routes (including nested /upload/:pcId/:uploadCode) AND in
