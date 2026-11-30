@@ -1369,7 +1369,11 @@ async function startServer() {
     let viteMiddleware: express.RequestHandler | null = null;
     const viteReady = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ws: { server },
+        },
         appType: 'spa',
       })
     );

@@ -48,3 +48,24 @@
 .enhance-magic-color {
   filter: contrast(1.14) saturate(1.18) brightness(1.03);
 }
+
+@keyframes printdesk-input-nudge {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+  75% {
+    transform: translateX(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .animate-input-nudge {
+    animation: printdesk-input-nudge 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
