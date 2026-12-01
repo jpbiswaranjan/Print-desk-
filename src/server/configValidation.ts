@@ -38,7 +38,7 @@ const FIREBASE_PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,62}$/;
 function parseCsvList(raw: string | undefined): string[] {
   return (raw || '')
     .split(',')
-    .map((entry) => entry.trim())
+    .map((entry) => entry.trim().replace(/^["']+|["']+$/g, '').trim())
     .filter(Boolean);
 }
 
@@ -191,6 +191,14 @@ export function validateBackendConfig(
     const entries = parseCsvList(source.raw);
     for (const entry of entries) {
       const normalized = entry.replace(/\/+$/, '');
+      if (normalized === '*') {
+        issues.push({
+          severity: 'error',
+          variable: source.name,
+          message: `${source.name} cannot use wildcard "*". Specify exact trusted https:// frontend origins only.`,
+        });
+        continue;
+      }
       const check = isValidOriginEntry(normalized);
       if (!check.valid) {
         issues.push({
@@ -204,7 +212,7 @@ export function validateBackendConfig(
           issues.push({
             severity: 'warning',
             variable: source.name,
-            message: `${source.name} includes a URL path or query string. Provide origin only (e.g. https://your-site.pages.dev).`,
+            message: `${source.name} includes a URL path or query string. Provide origin only (e.g. https://your-site.workers.dev).`,
           });
         }
       }

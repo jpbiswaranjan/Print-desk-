@@ -26,19 +26,17 @@ export interface AdminAllowlistConfig {
   hasAllowlist: boolean;
 }
 
-export function getAdminAllowlistConfig(): AdminAllowlistConfig {
-  const allowedUids = new Set(
-    (process.env.ADMIN_UIDS || '')
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean)
-  );
+function parseEnvCsv(raw: string | undefined): string[] {
+  return (raw || '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/^["']+|["']+$/g, '').trim())
+    .filter(Boolean);
+}
 
+export function getAdminAllowlistConfig(): AdminAllowlistConfig {
+  const allowedUids = new Set(parseEnvCsv(process.env.ADMIN_UIDS));
   const allowedEmails = new Set(
-    (process.env.ADMIN_EMAILS || '')
-      .split(',')
-      .map((entry) => entry.trim().toLowerCase())
-      .filter(Boolean)
+    parseEnvCsv(process.env.ADMIN_EMAILS).map((entry) => entry.toLowerCase())
   );
 
   return {

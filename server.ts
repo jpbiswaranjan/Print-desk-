@@ -72,7 +72,11 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
 
 function normalizeAllowedOrigin(raw: string): string | null {
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  const trimmed = raw
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .trim()
+    .replace(/\/+$/, '');
   if (!trimmed || trimmed === '*') return null;
   if (trimmed === 'app://printdesk') return trimmed;
   if (!/^https?:\/\//i.test(trimmed)) return null;
@@ -255,12 +259,16 @@ function normalizePrintSettings(raw: Partial<PrintSettings> | undefined): PrintS
 // ============================================================================
 app.get('/api/health', async (_req, res) => {
   const start = Date.now();
+  const authService = backendConfigReport.publicStatus.firebaseConfigured
+    ? 'ready'
+    : 'unconfigured';
   try {
     await db.execute(sql`SELECT 1`);
     res.json({
       ok: true,
       database: 'connected',
       uploadService: 'ready',
+      authService,
       latencyMs: Date.now() - start,
       configStatus: backendConfigReport.publicStatus,
       timestamp: new Date().toISOString(),
@@ -271,6 +279,8 @@ app.get('/api/health', async (_req, res) => {
       ok: false,
       database: 'offline',
       uploadService: 'unavailable',
+      authService,
+      latencyMs: Date.now() - start,
       configStatus: backendConfigReport.publicStatus,
       error: backendConfigReport.publicStatus.databaseConfigured
         ? 'Cloud database is currently unreachable.'
