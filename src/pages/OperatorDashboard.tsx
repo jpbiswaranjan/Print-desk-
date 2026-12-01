@@ -12,11 +12,14 @@ import {
   HardDrive,
   Image as ImageIcon,
   Inbox,
+  Keyboard,
   Layers,
   Loader2,
   Menu,
   Monitor,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -69,37 +72,32 @@ import {
 } from '../services/deviceIdentity';
 import { PrintPreviewModal } from '../components/PrintPreviewModal';
 import { LocalImportModal } from '../components/LocalImportModal';
-import { SettingsView } from '../components/SettingsView';
+import { SettingsView, type SettingsTabKey } from '../components/SettingsView';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LiveClockCard } from '../components/LiveClockCard';
 import { PrintingHistorySection } from '../components/PrintingHistorySection';
 import { DeviceRegistrationPanel } from '../components/DeviceRegistrationPanel';
 import { PrintDeskLogo } from '../components/PrintDeskLogo';
+import { ShortcutHelpModal } from '../components/ShortcutHelpModal';
 import {
   OperatorGreeting,
   USERNAME_UPDATED_EVENT,
   loadStoredOperatorUsername,
   saveStoredOperatorUsername,
 } from '../components/OperatorGreeting';
+import { usePreferences } from '../context/PreferencesContext';
+import { useShortcutCommand, useShortcuts, type ShortcutCommandId } from '../context/ShortcutContext';
+import type { DashboardInitState } from '../components/StartupParticleTransition';
+
+export type NavSection = 'queue' | 'station_qr' | 'local_import' | 'printers' | 'settings';
+type ActiveQueueFilter = 'all' | 'cloud' | 'local';
 
 interface OperatorDashboardProps {
   onOpenCustomerPreview: (pcId: string, uploadCode: string) => void;
   onNavigateAdmin?: () => void;
-}
-
-type NavSection = 'queue' | 'station_qr' | 'local_import' | 'printers' | 'settings';
-type ActiveQueueFilter = 'all' | 'cloud' | 'local';
-
-const THEME_STORAGE_KEY = 'printdesk_theme';
-
-function getInitialTheme(): 'dark' | 'light' {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return 'dark';
+  initialNav?: NavSection;
+  initialSettingsTab?: SettingsTabKey;
+  onInitStateChange?: (state: DashboardInitState) => void;
 }
 
 function formatTime12Hour(iso: string): string {
@@ -121,6 +119,9 @@ function isHistoryStatus(status: JobStatus): boolean {
 export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   onOpenCustomerPreview,
   onNavigateAdmin,
+  initialNav = 'queue',
+  initialSettingsTab = 'station',
+  onInitStateChange,
 }) => {
   const [deviceIdentity, setDeviceIdentity] = useState<DeviceIdentityInfo | null>(null);
   const [identityResolved, setIdentityResolved] = useState(false);
@@ -130,10 +131,22 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   const [registeringPc, setRegisteringPc] = useState(false);
   const [registrationError, setRegistrationError] = useState<string | null>(null);
 
-  const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
+  const { preferences, setTheme, toggleSidebar } = usePreferences();
+  const { setHelpOpen, getCombo } = useShortcuts();
+  const theme = preferences.theme;
+
   const [operatorUsername, setOperatorUsername] = useState<string>(loadStoredOperatorUsername);
-  const [activeNav, setActiveNav] = useState<NavSection>('queue');
+  const [activeNav, setActiveNav] = useState<NavSection>(initialNav);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(initialSettingsTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setActiveNav(initialNav);
+  }, [initialNav]);
+
+  useEffect(() => {
+    setSettingsTab(initialSettingsTab);
+  }, [initialSettingsTab]);
 
   const [station, setStation] = useState<PcStationConfig | null>(null);
   const [stations, setStations] = useState<PcStationSummary[]>([]);
@@ -195,6 +208,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const activePcIdRef = useRef<string | null>(activePcId);
   const loadRequestSeqRef = useRef<number>(0);
+  const queueSearchInputRef = useRef<HTMLInputElement | null>(null);
   activePcIdRef.current = activePcId;
 
   const showToast = useCallback((type: 'info' | 'success' | 'error', text: string) => {
@@ -204,27 +218,17 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
     }, 4000);
   }, []);
 
-  // Instant Light/Dark Mode application + local persistence
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore storage errors
-    }
-  }, [theme]);
-
   const handleInstantThemeChange = useCallback(
     (nextTheme: 'dark' | 'light') => {
       setTheme(nextTheme);
       if (station && station.theme !== nextTheme) {
         setStation((prev) => (prev ? { ...prev, theme: nextTheme } : prev));
         void saveStationSettings(station.pcId, { theme: nextTheme }).catch(() => {
-          // localStorage already saved it immediately
+          // PreferencesContext already persisted it immediately
         });
       }
     },
-    [station]
+    [setTheme, station]
   );
 
   const handleOperatorUsernameChange = useCallback((nextName: string) => {
@@ -392,6 +396,59 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
     void loadStationWorkspace(activePcId);
     void refreshPrinters();
   }, [activePcId, identityResolved, loadStationWorkspace, refreshPrinters]);
+
+  // Emit real initialization state to the StartupParticleTransition overlay
+  useEffect(() => {
+    if (!onInitStateChange) return;
+
+    const retry = () => {
+      setBootstrapping(true);
+      void loadStationWorkspace(activePcIdRef.current);
+    };
+
+    if (!identityResolved) {
+      onInitStateChange({
+        status: 'initializing',
+        message: 'Setting up your counter station',
+        retry,
+      });
+      return;
+    }
+
+    if (bootstrapping) {
+      onInitStateChange({
+        status: 'initializing',
+        message: 'Preparing your workspace',
+        retry,
+      });
+      return;
+    }
+
+    if (!healthCheck.ok) {
+      onInitStateChange({
+        status: 'error',
+        message: 'Unable to connect to PrintDesk Cloud',
+        error:
+          healthCheck.error ||
+          'Unable to reach the cloud print backend. Retry or continue in offline mode.',
+        retry,
+      });
+      return;
+    }
+
+    onInitStateChange({
+      status: 'ready',
+      message: 'Preparing your workspace',
+      retry,
+    });
+  }, [
+    bootstrapping,
+    healthCheck.error,
+    healthCheck.ok,
+    identityResolved,
+    loadStationWorkspace,
+    onInitStateChange,
+  ]);
 
   // Real-time browser online/offline listeners + 10s verified backend health polling
   useEffect(() => {
@@ -1112,17 +1169,80 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
     }
   };
 
+  const navigateSection = useCallback(
+    (section: NavSection, targetSettingsTab?: SettingsTabKey) => {
+      if (targetSettingsTab) {
+        setSettingsTab(targetSettingsTab);
+      }
+      setActiveNav(section);
+      if (activePcId && station) {
+        setRegistrationMode(false);
+      }
+      setMobileMenuOpen(false);
+    },
+    [activePcId, station]
+  );
+
+  const openQuickImportModal = useCallback(() => {
+    if (!station) return;
+    setLocalImportModalState({
+      open: true,
+      mode: 'document',
+      files: [],
+    });
+  }, [station]);
+
+  // Bind global keyboard shortcuts to the exact same command handlers used by buttons
+  useShortcutCommand('nav.queue', () => navigateSection('queue'));
+  useShortcutCommand('nav.station_qr', () => navigateSection('station_qr'));
+  useShortcutCommand('nav.local_import', () => navigateSection('local_import'));
+  useShortcutCommand('nav.printers', () => navigateSection('printers'));
+  useShortcutCommand('nav.settings', () => navigateSection('settings'));
+  useShortcutCommand('action.search', () => {
+    navigateSection('queue');
+    window.requestAnimationFrame(() => {
+      queueSearchInputRef.current?.focus();
+      queueSearchInputRef.current?.select();
+    });
+  });
+  useShortcutCommand('action.quick_import', openQuickImportModal);
+  useShortcutCommand('action.refresh', () => {
+    void loadStationWorkspace(activePcId);
+  });
+  useShortcutCommand('action.toggle_sidebar', toggleSidebar);
+  useShortcutCommand('action.toggle_theme', () => {
+    handleInstantThemeChange(theme === 'dark' ? 'light' : 'dark');
+  });
+  useShortcutCommand('action.dismiss', () => {
+    if (previewJob) {
+      setPreviewJob(null);
+      return;
+    }
+    if (localImportModalState.open) {
+      setLocalImportModalState({ open: false, mode: 'document', files: [] });
+      return;
+    }
+    if (mobileMenuOpen) {
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (showAddPcForm) {
+      setShowAddPcForm(false);
+    }
+  });
+
   const navItems: Array<{
     id: NavSection;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
+    shortcutId: ShortcutCommandId;
     count?: number;
   }> = [
-    { id: 'queue', label: 'Dashboard & Queue', icon: Layers, count: metrics.pending },
-    { id: 'station_qr', label: 'Stations & Counter QR', icon: QrCode },
-    { id: 'local_import', label: 'Local Import', icon: FolderUp },
-    { id: 'printers', label: 'Printers', icon: Printer },
-    { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'queue', label: 'Dashboard & Queue', icon: Layers, shortcutId: 'nav.queue', count: metrics.pending },
+    { id: 'station_qr', label: 'Stations & Counter QR', icon: QrCode, shortcutId: 'nav.station_qr' },
+    { id: 'local_import', label: 'Local Import', icon: FolderUp, shortcutId: 'nav.local_import' },
+    { id: 'printers', label: 'Printers', icon: Printer, shortcutId: 'nav.printers' },
+    { id: 'settings', label: 'Settings', icon: Settings, shortcutId: 'nav.settings' },
   ];
 
   const navTitle: Record<NavSection, string> = {
@@ -1133,33 +1253,52 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
     settings: 'Station Settings',
   };
 
+  const sidebarCollapsed = preferences.sidebarCollapsed;
+
   return (
-    <div className="min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex">
-      {/* Mobile Sidebar Backdrop (Solid Dim — No Blur) */}
+    <div className="min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] pd-canvas-bg text-slate-900 dark:text-slate-100 flex">
+      {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px] lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
 
-      {/* Left Utility Sidebar — Solid Panel */}
+      {/* Left Utility Sidebar — Supports Full Width & Compact Desktop Rail */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-[252px] shrink-0 bg-white dark:bg-[#111722] border-r border-slate-200 dark:border-[#243044] flex flex-col transition-transform duration-200 ${
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen shrink-0 bg-white dark:bg-[#111722] border-r border-slate-200 dark:border-[#243044] flex flex-col transition-all duration-200 ${
+          sidebarCollapsed ? 'w-[252px] lg:w-[76px]' : 'w-[252px]'
+        } ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        {/* App Emblem */}
-        <div className="h-14 px-4 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-2 shrink-0">
+        {/* App Emblem + Desktop Collapse Rail Toggle */}
+        <div
+          className={`h-14 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-2 shrink-0 ${
+            sidebarCollapsed ? 'px-4 lg:px-3 lg:justify-center' : 'px-4'
+          }`}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <PrintDeskLogo size="sm" />
-            <div className="min-w-0">
+            <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <div className="text-sm font-bold tracking-tight leading-none">PrintDesk</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                 {isElectronDesktopRuntime() ? 'Windows Desktop Utility' : 'Counter Print Station'}
               </div>
             </div>
           </div>
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C2536] transition-colors"
+              title={`Collapse sidebar (${getCombo('action.toggle_sidebar')})`}
+              aria-label="Collapse sidebar"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
@@ -1171,7 +1310,11 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
         </div>
 
         {/* Active Counter PC Identity Switcher */}
-        <div className="p-3.5 border-b border-slate-200 dark:border-[#243044] space-y-2">
+        <div
+          className={`p-3.5 border-b border-slate-200 dark:border-[#243044] space-y-2 ${
+            sidebarCollapsed ? 'lg:hidden' : ''
+          }`}
+        >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {localBoundPcId && activePcId === localBoundPcId ? 'This PC Station' : 'Active Station'}
@@ -1179,7 +1322,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
             <button
               type="button"
               onClick={() => setShowAddPcForm((v) => !v)}
-              className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
+              className="text-[11px] font-medium pd-accent-text hover:underline inline-flex items-center gap-0.5"
             >
               <Plus className="w-3 h-3" />
               Register PC
@@ -1199,7 +1342,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
 
           {stations.length > 0 && activePcId ? (
             <div className="relative">
-              <Monitor className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Monitor className="w-3.5 h-3.5 pd-accent-text absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <select
                 aria-label="Select Counter PC Identity"
                 value={activePcId}
@@ -1218,7 +1361,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
             <button
               type="button"
               onClick={() => setRegistrationMode(true)}
-              className="w-full h-9 px-3 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center gap-1.5"
+              className="pd-btn-primary w-full h-9 px-3 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" />
               Register This PC
@@ -1229,7 +1372,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchActiveStation(localBoundPcId)}
-              className="w-full h-7 px-2 text-[11px] font-medium rounded-md border border-blue-200 dark:border-blue-500/40 bg-blue-50 dark:bg-[#182742] text-blue-700 dark:text-blue-300 hover:underline truncate"
+              className="w-full h-7 px-2 text-[11px] font-medium rounded-md border pd-accent-nav-active hover:underline truncate"
             >
               Return to This PC ({localBoundPcId})
             </button>
@@ -1265,7 +1408,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-2.5 py-1 text-[11px] font-semibold rounded bg-blue-600 text-white"
+                  className="pd-btn-primary px-2.5 py-1 text-[11px] font-semibold rounded"
                 >
                   Register
                 </button>
@@ -1276,32 +1419,51 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
 
         {/* Navigation Links */}
         <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="hidden lg:flex w-full h-10 mb-1.5 rounded-lg items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#182132] transition-colors"
+              title={`Expand sidebar (${getCombo('action.toggle_sidebar')})`}
+              aria-label="Expand sidebar"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = !registrationMode && activeNav === item.id;
+            const shortcutCombo = getCombo(item.shortcutId);
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setActiveNav(item.id);
-                  if (activePcId && station) {
-                    setRegistrationMode(false);
-                  }
-                  setMobileMenuOpen(false);
-                }}
-                className={`w-full h-10 px-3 rounded-lg flex items-center justify-between text-xs font-medium transition-colors ${
+                onClick={() => navigateSection(item.id)}
+                title={`${item.label} (${shortcutCombo})`}
+                className={`pd-btn-nav relative w-full h-10 rounded-lg flex items-center text-xs font-medium border ${
+                  sidebarCollapsed
+                    ? 'px-3 justify-between lg:px-0 lg:justify-center'
+                    : 'px-3 justify-between'
+                } ${
                   active
-                    ? 'bg-blue-50 dark:bg-[#182742] text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/40'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132] border border-transparent'
+                    ? 'pd-accent-nav-active shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132] border-transparent'
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                    {item.label}
+                  </span>
                 </span>
                 {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                  <span
+                    className={`font-mono text-[11px] font-semibold pd-accent-text tabular-nums ${
+                      sidebarCollapsed
+                        ? 'lg:absolute lg:top-1 lg:right-1.5 lg:text-[9px]'
+                        : ''
+                    }`}
+                  >
                     {item.count}
                   </span>
                 )}
@@ -1312,6 +1474,50 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
 
         {/* Bottom Verified Service Status Card */}
         <div className="p-3 border-t border-slate-200 dark:border-[#243044]">
+          {sidebarCollapsed && (
+            <div className="hidden lg:flex flex-col items-center gap-2">
+              <div
+                className={`w-9 h-9 rounded-lg border flex items-center justify-center ${
+                  serviceStatus.online
+                    ? 'bg-emerald-50 dark:bg-[#0E241E] border-emerald-200 dark:border-emerald-700/60 text-emerald-600 dark:text-emerald-400'
+                    : serviceStatus.checking
+                      ? 'bg-slate-50 dark:bg-[#182132] border-slate-200 dark:border-[#2B3950] text-slate-500'
+                      : 'bg-red-50 dark:bg-[#2A1318] border-red-200 dark:border-red-700/60 text-red-600 dark:text-red-400'
+                }`}
+                title={
+                  serviceStatus.online
+                    ? 'ONLINE · READY'
+                    : serviceStatus.checking
+                      ? 'CHECKING...'
+                      : 'SERVICE OFFLINE'
+                }
+              >
+                {serviceStatus.online ? (
+                  <Wifi className="w-4 h-4" />
+                ) : serviceStatus.checking ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <WifiOff className="w-4 h-4" />
+                )}
+              </div>
+              {onNavigateAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onNavigateAdmin();
+                  }}
+                  title="Admin Console (/admin)"
+                  aria-label="Open Admin Console"
+                  className="w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#182132] flex items-center justify-center transition-colors"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
           <div
             className={`p-3 rounded-xl border text-xs space-y-2 ${
               serviceStatus.online
@@ -1437,6 +1643,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               <span className="font-mono text-[10px] opacity-75">/admin</span>
             </button>
           )}
+          </div>
         </div>
       </aside>
 
@@ -1459,7 +1666,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                 <span className="text-slate-400" aria-hidden="true">
                   ·
                 </span>
-                <span className="font-mono text-blue-600 dark:text-blue-400">
+                <span className="font-mono pd-accent-text">
                   {activePcId || 'UNREGISTERED PC'}
                 </span>
                 {station && (
@@ -1512,7 +1719,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
-                title="Switch to Light Mode"
+                title={`Switch to Light Mode (${getCombo('action.toggle_theme')})`}
               >
                 <Sun className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Light</span>
@@ -1522,10 +1729,10 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                 onClick={() => handleInstantThemeChange('dark')}
                 className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   theme === 'dark'
-                    ? 'bg-blue-600 text-white'
+                    ? 'pd-accent-bg text-white'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
-                title="Switch to Dark Mode"
+                title={`Switch to Dark Mode (${getCombo('action.toggle_theme')})`}
               >
                 <Moon className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Dark</span>
@@ -1534,10 +1741,21 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
 
             <button
               type="button"
+              onClick={() => setHelpOpen(true)}
+              className="pd-btn-surface pd-btn-icon inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#141B28] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C2536] whitespace-nowrap"
+              title={`Keyboard Shortcuts (${getCombo('shortcuts.help')})`}
+              aria-label="Open keyboard shortcuts guide"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Shortcuts</span>
+            </button>
+
+            <button
+              type="button"
               disabled={refreshing}
               onClick={() => void loadStationWorkspace(activePcId)}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#141B28] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C2536] whitespace-nowrap"
-              title="Verify connection and refresh print queue"
+              className="pd-btn-surface pd-btn-icon pd-icon-spin-hover inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#141B28] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C2536] whitespace-nowrap"
+              title={`Verify connection and refresh print queue (${getCombo('action.refresh')})`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               <span className="hidden xl:inline">Refresh</span>
@@ -1621,10 +1839,10 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
         )}
 
         {/* Main Content Canvas */}
-        <main className="flex-1 p-4 sm:p-5 max-w-7xl w-full mx-auto">
+        <main className="pd-workspace-main flex-1 p-4 sm:p-5 max-w-7xl w-full mx-auto">
           {!identityResolved || (bootstrapping && !station && !registrationMode) ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
-              <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+              <Loader2 className="w-7 h-7 animate-spin pd-accent-text" />
               <p className="text-xs font-medium">
                 {activePcId
                   ? `Connecting to counter station ${activePcId}...`
@@ -1644,7 +1862,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               onBindExistingStation={handleBindExistingStationToThisPc}
             />
           ) : !station ? (
-            <div className="max-w-lg mx-auto my-16 bg-white dark:bg-[#141B28] border border-red-300 dark:border-red-700/60 rounded-xl p-6 text-center space-y-4 shadow-xs">
+            <div className="pd-card-3d pd-tilt-card max-w-lg mx-auto my-16 bg-white dark:bg-[#141B28] border border-red-300 dark:border-red-700/60 rounded-xl p-6 text-center space-y-4">
               <WifiOff className="w-8 h-8 text-red-600 dark:text-red-400 mx-auto" />
               <div className="space-y-1">
                 <h2 className="text-sm font-bold uppercase tracking-wide text-red-600 dark:text-red-400">
@@ -1658,7 +1876,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => void loadStationWorkspace(activePcId)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white"
+                className="pd-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Retry Cloud Connection
@@ -1669,17 +1887,19 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               {/* VIEW 1: MAIN COUNTER DASHBOARD
                   Strict Priority Order:
                   1. Upper Dashboard: Permanent QR Code + PC Identity + Link + Online/Offline Status
-                  2. Upper Dashboard (alongside QR): Live 12-Hour Clock & Full Date
+                  2. Upper Dashboard (alongside QR): Live 12-Hour Clock & Full Date (toggleable in Settings)
                   3. Main Area: Print Queue (incoming customer QR & local jobs)
-                  4. Lower Dashboard: Printing History (newest first + Clear History) */}
+                  4. Lower Dashboard: Printing History (newest first + Clear History, toggleable in Settings) */}
               {activeNav === 'queue' && (
-                <div className="space-y-5">
+                <div className="space-y-5 pd-animate-enter">
                   {/* UPPER DASHBOARD BAND: Prominent Permanent QR (Left) + Live Date & Time (Right) */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
                     {/* 1. Prominent Upper Permanent QR Code Card */}
                     <section
                       aria-label="Permanent Station QR Code"
-                      className="lg:col-span-7 xl:col-span-8 bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-center sm:items-stretch gap-5"
+                      className={`${
+                        preferences.showClockWidget ? 'lg:col-span-7 xl:col-span-8' : 'lg:col-span-12'
+                      } pd-card-3d pd-tilt-card pd-card-pad bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-stretch gap-5`}
                     >
                       {/* Scannable QR Display */}
                       <div className="shrink-0 flex flex-col items-center justify-center">
@@ -1770,7 +1990,11 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleCopyPermanentUrl()}
-                              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 whitespace-nowrap"
+                              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold shrink-0 whitespace-nowrap ${
+                                copiedUrl
+                                  ? 'pd-success-pop bg-emerald-600 text-white'
+                                  : 'pd-btn-primary'
+                              }`}
                             >
                               {copiedUrl ? (
                                 <>
@@ -1795,7 +2019,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                               onClick={() =>
                                 onOpenCustomerPreview(station.pcId, station.uploadCode)
                               }
-                              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#182132] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1F2B40] text-xs font-medium whitespace-nowrap"
+                              className="pd-btn-surface inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#182132] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1F2B40] text-xs font-medium whitespace-nowrap"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               Open Upload Page
@@ -1803,7 +2027,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                             <button
                               type="button"
                               onClick={handlePrintQrPoster}
-                              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#182132] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1F2B40] text-xs font-medium whitespace-nowrap"
+                              className="pd-btn-surface inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] bg-white dark:bg-[#182132] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1F2B40] text-xs font-medium whitespace-nowrap"
                             >
                               <Printer className="w-3.5 h-3.5" />
                               Print QR Sticker
@@ -1818,21 +2042,23 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                     </section>
 
                     {/* 2. Live Date & Time Card (Alongside QR in Upper Dashboard) */}
-                    <div className="lg:col-span-5 xl:col-span-4">
-                      <LiveClockCard
-                        station={station}
-                        pendingCount={metrics.pending}
-                        cloudCount={metrics.totalCloud}
-                        historyCount={metrics.history}
-                        onConfigurePrinters={() => setActiveNav('printers')}
-                      />
-                    </div>
+                    {preferences.showClockWidget && (
+                      <div className="lg:col-span-5 xl:col-span-4">
+                        <LiveClockCard
+                          station={station}
+                          pendingCount={metrics.pending}
+                          cloudCount={metrics.totalCloud}
+                          historyCount={metrics.history}
+                          onConfigurePrinters={() => navigateSection('printers')}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* 3. MAIN AREA: ACTIVE PRINT QUEUE */}
                   <section
                     aria-label="Active Print Queue"
-                    className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden shadow-xs"
+                    className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden"
                   >
                     {/* Queue Toolbar */}
                     <div className="p-4 border-b border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1865,11 +2091,12 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <div className="relative flex-1 sm:w-52">
+                        <div className="relative flex-1 sm:w-56">
                           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                           <input
+                            ref={queueSearchInputRef}
                             type="text"
-                            placeholder="Search queue..."
+                            placeholder={`Search queue (${getCombo('action.search')})...`}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             className="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg bg-slate-50 dark:bg-[#0D1117] border border-slate-300 dark:border-[#2B3950]"
@@ -1877,14 +2104,9 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() =>
-                            setLocalImportModalState({
-                              open: true,
-                              mode: 'document',
-                              files: [],
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap"
+                          onClick={openQuickImportModal}
+                          title={`Import local file (${getCombo('action.quick_import')})`}
+                          className="pd-btn-primary inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-lg whitespace-nowrap"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Import Local
@@ -2030,19 +2252,21 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                   </section>
 
                   {/* 4. LOWER DASHBOARD: PRINTING HISTORY */}
-                  <PrintingHistorySection
-                    pcId={station.pcId}
-                    historyJobs={historyJobs}
-                    onRequestClearHistory={() => setConfirmClearHistory(true)}
-                    onRequestDeleteJob={(job) => setConfirmRemoveJob(job)}
-                  />
+                  {preferences.showHistorySection && (
+                    <PrintingHistorySection
+                      pcId={station.pcId}
+                      historyJobs={historyJobs}
+                      onRequestClearHistory={() => setConfirmClearHistory(true)}
+                      onRequestDeleteJob={(job) => setConfirmRemoveJob(job)}
+                    />
+                  )}
                 </div>
               )}
 
               {/* VIEW 2: STATIONS & PERMANENT QR */}
               {activeNav === 'station_qr' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  <section className="lg:col-span-6 bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-5 shadow-xs">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pd-animate-enter">
+                  <section className="lg:col-span-6 pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-5">
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -2124,7 +2348,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                     </div>
                   </section>
 
-                  <section className="lg:col-span-6 bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-4 shadow-xs">
+                  <section className="lg:col-span-6 pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -2291,7 +2515,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
               {activeNav === 'printers' && (
                 <form
                   onSubmit={handleSavePrinters}
-                  className="max-w-3xl bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-5 shadow-xs"
+                  className="max-w-3xl pd-card-3d pd-tilt-card pd-tilt-subtle pd-animate-enter bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 space-y-5"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div>
@@ -2393,7 +2617,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
                     <button
                       type="submit"
                       disabled={savingPrinters}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                      className="pd-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50"
                     >
                       {savingPrinters ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -2408,36 +2632,39 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
 
               {/* VIEW 5: SETTINGS */}
               {activeNav === 'settings' && (
-                <SettingsView
-                  station={station}
-                  deviceIdentity={deviceIdentity}
-                  isLocalBoundStation={station.pcId === localBoundPcId}
-                  printers={printers}
-                  printerNotice={printerNotice}
-                  theme={theme}
-                  onThemeChange={handleInstantThemeChange}
-                  operatorUsername={operatorUsername}
-                  onOperatorUsernameChange={handleOperatorUsernameChange}
-                  onStationUpdated={(updated) => {
-                    setStation(updated);
-                    setBwPrinterDraft(updated.bwPrinter);
-                    setColorPrinterDraft(updated.colorPrinter);
-                    setSamePrinterDraft(updated.samePrinter);
-                    setStations((prev) =>
-                      prev.map((s) =>
-                        s.pcId === updated.pcId
-                          ? { ...s, displayName: updated.displayName, shopName: updated.shopName }
-                          : s
-                      )
-                    );
-                  }}
-                  onRefreshPrinters={refreshPrinters}
-                  onRequestClearDocuments={() => setConfirmClearDocuments(true)}
-                  onRequestChangeDeviceBinding={() => {
-                    setRegistrationError(null);
-                    setRegistrationMode(true);
-                  }}
-                />
+                <div className="pd-animate-enter">
+                  <SettingsView
+                    station={station}
+                    deviceIdentity={deviceIdentity}
+                    isLocalBoundStation={station.pcId === localBoundPcId}
+                    printers={printers}
+                    printerNotice={printerNotice}
+                    theme={theme}
+                    initialTab={settingsTab}
+                    onThemeChange={handleInstantThemeChange}
+                    operatorUsername={operatorUsername}
+                    onOperatorUsernameChange={handleOperatorUsernameChange}
+                    onStationUpdated={(updated) => {
+                      setStation(updated);
+                      setBwPrinterDraft(updated.bwPrinter);
+                      setColorPrinterDraft(updated.colorPrinter);
+                      setSamePrinterDraft(updated.samePrinter);
+                      setStations((prev) =>
+                        prev.map((s) =>
+                          s.pcId === updated.pcId
+                            ? { ...s, displayName: updated.displayName, shopName: updated.shopName }
+                            : s
+                        )
+                      );
+                    }}
+                    onRefreshPrinters={refreshPrinters}
+                    onRequestClearDocuments={() => setConfirmClearDocuments(true)}
+                    onRequestChangeDeviceBinding={() => {
+                      setRegistrationError(null);
+                      setRegistrationMode(true);
+                    }}
+                  />
+                </div>
               )}
             </>
           )}
@@ -2505,6 +2732,11 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({
         destructive
         onCancel={() => setConfirmRemoveJob(null)}
         onConfirm={() => void handleConfirmRemoveJob()}
+      />
+
+      {/* Interactive Keyboard Shortcuts Help Modal (Ctrl + /) */}
+      <ShortcutHelpModal
+        onOpenShortcutSettings={() => navigateSection('settings', 'shortcuts')}
       />
     </div>
   );

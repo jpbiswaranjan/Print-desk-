@@ -92,12 +92,12 @@ export const PrintingHistorySection: React.FC<PrintingHistorySectionProps> = ({
   return (
     <section
       aria-label="Printing History"
-      className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden shadow-xs"
+      className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden"
     >
       {/* Header */}
       <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-[#243044] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#0E131D] border border-slate-200 dark:border-[#243044] flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#0E131D] border border-slate-200 dark:border-[#243044] flex items-center justify-center pd-accent-text shrink-0">
             <History className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -117,7 +117,7 @@ export const PrintingHistorySection: React.FC<PrintingHistorySectionProps> = ({
           type="button"
           disabled={sortedHistory.length === 0}
           onClick={onRequestClearHistory}
-          className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-lg border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          className="pd-btn-surface inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-lg border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
         >
           <Trash2 className="w-3.5 h-3.5" />
           Clear History

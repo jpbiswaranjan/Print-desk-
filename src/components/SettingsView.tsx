@@ -3,12 +3,15 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Keyboard,
   Loader2,
   Moon,
+  Palette,
   Printer,
   RefreshCw,
   Save,
   ShieldAlert,
+  SlidersHorizontal,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -16,6 +19,10 @@ import type { DeviceIdentityInfo, PcStationConfig, PrinterDevice } from '../shar
 import { checkBackendHealth, saveStationSettings, type HealthResponse } from '../services/api';
 import { isElectronDesktopRuntime } from '../services/printEngine';
 import { getTimeBasedGreeting } from './OperatorGreeting';
+import { CustomizationPanel } from './CustomizationPanel';
+import { ShortcutsSettingsPanel } from './ShortcutsSettingsPanel';
+
+export type SettingsTabKey = 'station' | 'customization' | 'shortcuts';
 
 interface SettingsViewProps {
   station: PcStationConfig;
@@ -31,6 +38,7 @@ interface SettingsViewProps {
   onRefreshPrinters: () => Promise<void>;
   onRequestClearDocuments: () => void;
   onRequestChangeDeviceBinding: () => void;
+  initialTab?: SettingsTabKey;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -47,7 +55,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRefreshPrinters,
   onRequestClearDocuments,
   onRequestChangeDeviceBinding,
+  initialTab = 'station',
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
   const [form, setForm] = useState({
     shopName: station.shopName,
     displayName: station.displayName,
@@ -137,10 +152,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="max-w-4xl space-y-5">
-      <form onSubmit={handleSave} className="space-y-5">
-        {/* Permanent PC Identity */}
-        <section className="bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+    <div className="max-w-4xl space-y-5 pd-animate-enter">
+      {/* Settings Section Tabs */}
+      <div
+        role="tablist"
+        aria-label="Settings sections"
+        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] pd-card-3d"
+      >
+        {(
+          [
+            { id: 'station', label: 'Station & Printers', icon: SlidersHorizontal },
+            { id: 'customization', label: 'Appearance & 3D', icon: Palette },
+            { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
+          ] as const
+        ).map((tab) => {
+          const TabIcon = tab.icon;
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setActiveTab(tab.id)}
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                selected
+                  ? 'pd-accent-bg text-white'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C2536]'
+              }`}
+            >
+              <TabIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'customization' && <CustomizationPanel onThemeSync={onThemeChange} />}
+
+      {activeTab === 'shortcuts' && <ShortcutsSettingsPanel />}
+
+      {activeTab === 'station' && (
+        <>
+          <form onSubmit={handleSave} className="space-y-5">
+            {/* Permanent PC Identity */}
+            <section className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -291,7 +347,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
 
         {/* Printer Assignment */}
-        <section className="bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <section className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -397,7 +453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
 
         {/* Upload Security, Retention & Workflow */}
-        <section className="bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <section className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Upload Protection, Document Retention &amp; Theme
@@ -529,7 +585,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm disabled:opacity-50 whitespace-nowrap"
+            className="pd-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg disabled:opacity-50 whitespace-nowrap"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             Save Station Settings
@@ -538,7 +594,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </form>
 
       {/* Diagnostics & Document Cleanup */}
-      <section className="bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      <section className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#121826] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -567,7 +623,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={testingCloud}
               onClick={() => void handleCloudTest()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="pd-btn-surface inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               {testingCloud ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -579,7 +635,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={onRequestClearDocuments}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 whitespace-nowrap"
+              className="pd-btn-surface inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Wipe Temp Files (Keep History &amp; QR)
@@ -587,6 +643,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 };

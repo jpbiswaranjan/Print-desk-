@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -22,6 +22,18 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
 
   return (
@@ -29,15 +41,18 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl shadow-lg overflow-hidden">
+      <div className="pd-animate-enter pd-card-3d w-full max-w-md bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden">
         <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3">
           <div className="flex items-start gap-3">
             <div
               className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                 destructive
                   ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                  : 'bg-blue-500/15 pd-accent-text'
               }`}
             >
               <AlertTriangle className="w-4 h-4" />
@@ -55,7 +70,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="pd-btn-icon p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             aria-label="Close confirmation"
           >
             <X className="w-4 h-4" />
@@ -67,7 +82,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="px-4 py-2 text-xs font-medium rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="pd-btn-surface px-4 py-2 text-xs font-medium rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             Cancel
           </button>
@@ -75,10 +90,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`px-4 py-2 text-xs font-semibold rounded-lg text-white transition-colors disabled:opacity-50 whitespace-nowrap ${
+            className={`px-4 py-2 text-xs font-semibold rounded-lg text-white disabled:opacity-50 whitespace-nowrap ${
               destructive
-                ? 'bg-red-600 hover:bg-red-500'
-                : 'bg-blue-600 hover:bg-blue-500'
+                ? 'pd-btn-danger bg-red-600 hover:bg-red-500'
+                : 'pd-btn-primary'
             }`}
           >
             {busy ? 'Working...' : confirmLabel}

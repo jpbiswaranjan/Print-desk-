@@ -5,6 +5,72 @@
   :root {
     --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Default Accent Tokens (Cobalt Blue) */
+    --pd-accent: #2563eb;
+    --pd-accent-hover: #3b82f6;
+    --pd-accent-active: #1d4ed8;
+    --pd-accent-soft: rgba(37, 99, 235, 0.1);
+    --pd-accent-border: rgba(37, 99, 235, 0.34);
+    --pd-accent-ring: rgba(37, 99, 235, 0.28);
+
+    /* Unified Motion Tokens */
+    --pd-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --pd-duration-fast: 140ms;
+    --pd-duration-base: 200ms;
+    --pd-duration-slow: 280ms;
+
+    /* Surface Depth Tokens */
+    --pd-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 22px -12px rgba(15, 23, 42, 0.14);
+    --pd-card-shadow-hover: 0 4px 10px rgba(15, 23, 42, 0.08), 0 18px 34px -16px rgba(15, 23, 42, 0.2);
+    --pd-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    --pd-btn-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    --pd-btn-shadow-hover: 0 6px 16px -6px var(--pd-accent-ring), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+
+  .dark {
+    --pd-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 28px -18px rgba(0, 0, 0, 0.72);
+    --pd-card-shadow-hover: 0 6px 14px rgba(0, 0, 0, 0.42), 0 22px 42px -18px rgba(0, 0, 0, 0.84);
+    --pd-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --pd-btn-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    --pd-btn-shadow-hover: 0 8px 20px -8px var(--pd-accent-ring), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+
+  /* Custom Accent Palettes */
+  html[data-accent="indigo"] {
+    --pd-accent: #4f46e5;
+    --pd-accent-hover: #6366f1;
+    --pd-accent-active: #4338ca;
+    --pd-accent-soft: rgba(79, 70, 229, 0.12);
+    --pd-accent-border: rgba(99, 102, 241, 0.38);
+    --pd-accent-ring: rgba(99, 102, 241, 0.3);
+  }
+
+  html[data-accent="teal"] {
+    --pd-accent: #0d9488;
+    --pd-accent-hover: #14b8a6;
+    --pd-accent-active: #0f766e;
+    --pd-accent-soft: rgba(13, 148, 136, 0.12);
+    --pd-accent-border: rgba(20, 184, 166, 0.38);
+    --pd-accent-ring: rgba(20, 184, 166, 0.3);
+  }
+
+  html[data-accent="emerald"] {
+    --pd-accent: #059669;
+    --pd-accent-hover: #10b981;
+    --pd-accent-active: #047857;
+    --pd-accent-soft: rgba(5, 150, 105, 0.12);
+    --pd-accent-border: rgba(16, 185, 129, 0.38);
+    --pd-accent-ring: rgba(16, 185, 129, 0.3);
+  }
+
+  html[data-accent="amber"] {
+    --pd-accent: #d97706;
+    --pd-accent-hover: #f59e0b;
+    --pd-accent-active: #b45309;
+    --pd-accent-soft: rgba(217, 119, 6, 0.13);
+    --pd-accent-border: rgba(245, 158, 11, 0.4);
+    --pd-accent-ring: rgba(245, 158, 11, 0.32);
   }
 
   html {
@@ -14,6 +80,571 @@
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
+  }
+
+  /* Smooth interactive transitions for buttons & controls */
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition-timing-function: var(--pd-ease-out);
+  }
+
+  /* Consistent tactile micro-interaction baseline for every interactive button */
+  button {
+    transition-property: transform, box-shadow, background-color, border-color, color, opacity, filter;
+    transition-duration: var(--pd-duration-fast);
+    transition-timing-function: var(--pd-ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    button:hover:not(:disabled) {
+      filter: brightness(1.03);
+    }
+  }
+
+  button:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.975);
+  }
+
+  button:disabled,
+  button[aria-disabled="true"] {
+    cursor: not-allowed !important;
+    transform: none !important;
+    box-shadow: none !important;
+    filter: none !important;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--pd-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   PrintDesk Subtle 3D Surfaces, Glass Mode, Tactile Buttons & Motion System
+   ============================================================================ */
+
+/* Accent utility bindings so custom accent works everywhere consistently */
+.pd-accent-bg {
+  background-color: var(--pd-accent);
+}
+
+.pd-accent-bg:hover:not(:disabled) {
+  background-color: var(--pd-accent-hover);
+}
+
+.pd-accent-bg:active:not(:disabled) {
+  background-color: var(--pd-accent-active);
+}
+
+.pd-accent-text {
+  color: var(--pd-accent);
+}
+
+.pd-accent-nav-active {
+  background-color: var(--pd-accent-soft);
+  border-color: var(--pd-accent-border);
+  color: var(--pd-accent);
+}
+
+.dark .pd-accent-nav-active {
+  color: #f8fafc;
+}
+
+/* 3D Tactile Primary Button with Subtle Light Sheen */
+.pd-btn-primary {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--pd-accent);
+  color: #ffffff;
+  box-shadow: var(--pd-btn-shadow);
+  transition: transform var(--pd-duration-fast) var(--pd-ease-out),
+    box-shadow var(--pd-duration-fast) var(--pd-ease-out),
+    background-color var(--pd-duration-fast) var(--pd-ease-out),
+    opacity var(--pd-duration-fast) var(--pd-ease-out),
+    filter var(--pd-duration-fast) var(--pd-ease-out);
+}
+
+.pd-btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.22) 48%,
+    transparent 76%
+  );
+  transform: translateX(-125%);
+  transition: transform 520ms var(--pd-ease-out);
+  pointer-events: none;
+}
+
+.pd-btn-primary:hover:not(:disabled) {
+  background-color: var(--pd-accent-hover);
+  box-shadow: var(--pd-btn-shadow-hover);
+  transform: translateY(-1.5px);
+}
+
+.pd-btn-primary:hover:not(:disabled)::after {
+  transform: translateX(125%);
+}
+
+.pd-btn-primary:active:not(:disabled) {
+  background-color: var(--pd-accent-active);
+  transform: translateY(0.5px) scale(0.975);
+}
+
+/* 3D Tactile Secondary / Surface Button */
+.pd-btn-surface {
+  transition: transform var(--pd-duration-fast) var(--pd-ease-out),
+    box-shadow var(--pd-duration-fast) var(--pd-ease-out),
+    background-color var(--pd-duration-fast) var(--pd-ease-out),
+    border-color var(--pd-duration-fast) var(--pd-ease-out),
+    color var(--pd-duration-fast) var(--pd-ease-out);
+}
+
+.pd-btn-surface:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.2);
+}
+
+.dark .pd-btn-surface:hover:not(:disabled) {
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.65);
+}
+
+.pd-btn-surface:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.975);
+}
+
+/* Icon & Utility Action Buttons with Smooth Icon Motion */
+.pd-btn-icon svg {
+  transition: transform 220ms var(--pd-ease-out), color 160ms var(--pd-ease-out);
+}
+
+.pd-btn-icon:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.pd-btn-icon:hover:not(:disabled) svg {
+  transform: scale(1.08);
+}
+
+.pd-icon-spin-hover:hover:not(:disabled) svg {
+  transform: rotate(90deg) scale(1.06);
+}
+
+/* Navigation Button Micro-Interaction */
+.pd-btn-nav {
+  transition: transform var(--pd-duration-fast) var(--pd-ease-out),
+    background-color var(--pd-duration-fast) var(--pd-ease-out),
+    border-color var(--pd-duration-fast) var(--pd-ease-out),
+    color var(--pd-duration-fast) var(--pd-ease-out),
+    box-shadow var(--pd-duration-fast) var(--pd-ease-out);
+}
+
+.pd-btn-nav:hover:not(:disabled) {
+  transform: translateX(2px);
+}
+
+.pd-btn-nav svg {
+  transition: transform 200ms var(--pd-ease-out);
+}
+
+.pd-btn-nav:hover:not(:disabled) svg {
+  transform: scale(1.08);
+}
+
+/* Destructive Button Hover Glow */
+.pd-btn-danger:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -8px rgba(239, 68, 68, 0.5);
+}
+
+/* Subtle Success Confirmation Micro-Animation */
+@keyframes pd-success-pop {
+  0% {
+    transform: scale(0.95);
+  }
+  55% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.pd-success-pop {
+  animation: pd-success-pop 280ms var(--pd-ease-out) both;
+}
+
+/* Startup Loading Screen Subtle Indeterminate Light Sweep & Ambient Logo Glow */
+@keyframes pd-startup-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.pd-startup-sweep {
+  animation: pd-startup-sweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.pd-startup-sweep-slow {
+  animation: pd-startup-sweep 3.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+@keyframes pd-logo-halo {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.04);
+  }
+}
+
+.pd-logo-halo {
+  animation: pd-logo-halo 2.8s ease-in-out infinite;
+}
+
+@keyframes pd-logo-halo-slow {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.97) translate3d(-4px, -2px, 0);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.05) translate3d(4px, 2px, 0);
+  }
+}
+
+.pd-logo-halo-slow {
+  animation: pd-logo-halo-slow 9.5s ease-in-out infinite;
+}
+
+@keyframes pd-logo-light-sweep {
+  0% {
+    transform: translateX(-150%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.55;
+  }
+  42% {
+    transform: translateX(180%) skewX(-22deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(180%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.pd-logo-light-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 35%,
+    rgba(224, 231, 255, 0.42) 50%,
+    rgba(255, 255, 255, 0.08) 65%,
+    transparent 100%
+  );
+  animation: pd-logo-light-sweep 8.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pd-startup-sweep,
+  .pd-startup-sweep-slow,
+  .pd-logo-halo,
+  .pd-logo-halo-slow,
+  .pd-logo-light-sweep {
+    animation: none !important;
+  }
+}
+
+/* Layered 3D Card Surface */
+.pd-card-3d {
+  position: relative;
+  box-shadow: var(--pd-card-shadow), var(--pd-card-highlight);
+  transition: transform var(--pd-duration-base) var(--pd-ease-out),
+    box-shadow var(--pd-duration-base) var(--pd-ease-out),
+    border-color var(--pd-duration-base) var(--pd-ease-out),
+    background-color var(--pd-duration-base) var(--pd-ease-out);
+}
+
+.pd-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--pd-card-shadow-hover), var(--pd-card-highlight);
+}
+
+/* Card Style Modes (controlled by Website Customization Center) */
+html[data-card-style="glass"] .pd-card-3d {
+  background-color: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html.dark[data-card-style="glass"] .pd-card-3d {
+  background-color: rgba(20, 27, 40, 0.74);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+html[data-card-style="flat"] .pd-card-3d {
+  box-shadow: none;
+}
+
+html[data-card-style="flat"] .pd-card-interactive:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+/* 3D Layered Perspective Card (.pd-tilt-card)
+   Supports both pointer-tracked CSS variables (--tilt-x, --tilt-y, --glare-x, --glare-y)
+   and pure-CSS layered 3D perspective elevation on hover for all major dashboard cards. */
+.pd-tilt-card {
+  --pd-perspective: 1100px;
+  --pd-hover-lift: -3px;
+  --pd-hover-z: 10px;
+  --pd-hover-rx: 1.35deg;
+  --pd-hover-ry: -0.75deg;
+  position: relative;
+  transform: perspective(var(--pd-perspective))
+    rotateX(var(--tilt-x, 0deg))
+    rotateY(var(--tilt-y, 0deg))
+    translate3d(0, 0, 0);
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  transition: transform 260ms var(--pd-ease-out),
+    box-shadow 260ms var(--pd-ease-out),
+    border-color 220ms var(--pd-ease-out),
+    background-color 220ms var(--pd-ease-out);
+}
+
+/* Subtle overhead specular sheen layer for 3D depth perception */
+.pd-tilt-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    520px circle at var(--glare-x, 50%) var(--glare-y, 0%),
+    rgba(255, 255, 255, 0.14),
+    transparent 62%
+  );
+  transition: opacity 240ms var(--pd-ease-out);
+  z-index: 1;
+}
+
+.dark .pd-tilt-card::before {
+  background: radial-gradient(
+    560px circle at var(--glare-x, 50%) var(--glare-y, 0%),
+    rgba(255, 255, 255, 0.065),
+    transparent 64%
+  );
+}
+
+/* Gentler angle preset for large table / form dashboard cards so typography stays crisp */
+.pd-tilt-subtle {
+  --pd-hover-lift: -2px;
+  --pd-hover-z: 6px;
+  --pd-hover-rx: 0.45deg;
+  --pd-hover-ry: 0deg;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pd-tilt-card:hover {
+    will-change: transform, box-shadow;
+    transform: perspective(var(--pd-perspective))
+      rotateX(var(--tilt-x, var(--pd-hover-rx)))
+      rotateY(var(--tilt-y, var(--pd-hover-ry)))
+      translate3d(0, var(--pd-hover-lift), var(--pd-hover-z));
+    border-color: var(--pd-accent-border);
+    box-shadow:
+      0 2px 4px rgba(15, 23, 42, 0.06),
+      0 12px 24px -10px rgba(15, 23, 42, 0.16),
+      0 24px 44px -20px var(--pd-accent-ring),
+      var(--pd-card-highlight);
+  }
+
+  .dark .pd-tilt-card:hover {
+    box-shadow:
+      0 3px 6px rgba(0, 0, 0, 0.45),
+      0 18px 34px -14px rgba(0, 0, 0, 0.78),
+      0 26px 50px -22px var(--pd-accent-ring),
+      inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  }
+
+  .pd-tilt-card:hover::before {
+    opacity: 1;
+  }
+}
+
+html[data-card-style="flat"] .pd-tilt-card,
+html[data-card-style="flat"] .pd-tilt-card:hover {
+  transform: none;
+  box-shadow: none;
+  will-change: auto;
+}
+
+html[data-card-style="flat"] .pd-tilt-card::before {
+  display: none;
+}
+
+/* Compact UI Density Mode */
+html[data-density="compact"] .pd-workspace-main {
+  padding: 0.75rem 1rem;
+}
+
+html[data-density="compact"] .pd-card-pad {
+  padding: 0.875rem 1rem;
+}
+
+/* Subtle Depth Background Canvas (Optional Ambient Mode) */
+html[data-bg-style="ambient"] .pd-canvas-bg {
+  background-image: radial-gradient(
+      900px circle at 15% 0%,
+      var(--pd-accent-soft),
+      transparent 55%
+    ),
+    radial-gradient(
+      700px circle at 85% 100%,
+      rgba(148, 163, 184, 0.08),
+      transparent 55%
+    );
+}
+
+/* Tactile 3D Keycap Badge */
+.pd-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45rem;
+  height: 1.45rem;
+  padding: 0 0.38rem;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  border-radius: 0.375rem;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  color: #334155;
+  box-shadow: 0 1.5px 0 rgba(148, 163, 184, 0.45);
+}
+
+.dark .pd-kbd {
+  border-color: rgba(71, 85, 105, 0.7);
+  background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
+  color: #e2e8f0;
+  box-shadow: 0 1.5px 0 rgba(2, 6, 23, 0.85);
+}
+
+/* Section & Dialog Smooth Entrances */
+@keyframes pd-fade-lift {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pd-animate-enter {
+  animation: pd-fade-lift 220ms var(--pd-ease-out) both;
+}
+
+/* Reduced / Minimal Motion Overrides (User Preference OR OS Preference) */
+html[data-motion="reduced"] .pd-tilt-card,
+html[data-motion="reduced"] .pd-tilt-card:hover,
+html[data-motion="minimal"] .pd-tilt-card,
+html[data-motion="minimal"] .pd-tilt-card:hover {
+  transform: none !important;
+  will-change: auto;
+}
+
+html[data-motion="reduced"] .pd-tilt-card::before,
+html[data-motion="minimal"] .pd-tilt-card::before {
+  display: none;
+}
+
+html[data-motion="reduced"] button:hover:not(:disabled),
+html[data-motion="reduced"] button:active:not(:disabled),
+html[data-motion="reduced"] .pd-btn-primary:hover:not(:disabled),
+html[data-motion="reduced"] .pd-btn-surface:hover:not(:disabled),
+html[data-motion="reduced"] .pd-btn-icon:hover:not(:disabled),
+html[data-motion="reduced"] .pd-btn-nav:hover:not(:disabled),
+html[data-motion="reduced"] .pd-btn-danger:hover:not(:disabled),
+html[data-motion="reduced"] .pd-card-interactive:hover,
+html[data-motion="minimal"] button:hover:not(:disabled),
+html[data-motion="minimal"] button:active:not(:disabled),
+html[data-motion="minimal"] .pd-btn-primary:hover:not(:disabled),
+html[data-motion="minimal"] .pd-btn-surface:hover:not(:disabled),
+html[data-motion="minimal"] .pd-btn-icon:hover:not(:disabled),
+html[data-motion="minimal"] .pd-btn-nav:hover:not(:disabled),
+html[data-motion="minimal"] .pd-btn-danger:hover:not(:disabled),
+html[data-motion="minimal"] .pd-card-interactive:hover {
+  transform: none;
+}
+
+html[data-motion="reduced"] .pd-btn-primary::after,
+html[data-motion="minimal"] .pd-btn-primary::after,
+html[data-motion="reduced"] .pd-btn-icon svg,
+html[data-motion="minimal"] .pd-btn-icon svg {
+  transition: none;
+  transform: none !important;
+}
+
+html[data-motion="minimal"] *,
+html[data-motion="minimal"] *::before,
+html[data-motion="minimal"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pd-tilt-card,
+  .pd-tilt-card:hover {
+    transform: none !important;
+    will-change: auto;
+  }
+  .pd-tilt-card::before,
+  .pd-btn-primary::after {
+    display: none;
+  }
+  .pd-animate-enter,
+  .pd-success-pop,
+  .pd-logo-halo {
+    animation: none !important;
+  }
+  button:hover:not(:disabled),
+  button:active:not(:disabled),
+  .pd-btn-primary:hover:not(:disabled),
+  .pd-btn-surface:hover:not(:disabled),
+  .pd-btn-icon:hover:not(:disabled),
+  .pd-btn-nav:hover:not(:disabled),
+  .pd-btn-danger:hover:not(:disabled),
+  .pd-card-interactive:hover {
+    transform: none !important;
+  }
+  .pd-btn-icon svg,
+  .pd-btn-nav svg {
+    transform: none !important;
   }
 }
 
@@ -65,7 +696,131 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .animate-input-nudge {
+  html:not([data-motion="minimal"]) .animate-input-nudge {
     animation: printdesk-input-nudge 260ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
+
+/* ============================================================================
+   Viewport-Aware Intro Screen Adaptation (Width + Height Responsive)
+   Keeps header, welcome copy, dual developer cards, and "Let's Go" CTA visible
+   without vertical scrolling across standard desktop, laptop, tablet, and mobile.
+   ============================================================================ */
+.pd-intro-stage {
+  min-height: 100dvh;
+  padding: clamp(0.75rem, 2.2dvh, 1.5rem) clamp(0.875rem, 3vw, 2rem);
+}
+
+.pd-intro-card {
+  max-height: calc(100dvh - 1.5rem);
+}
+
+.pd-intro-header {
+  padding: clamp(0.75rem, 1.8dvh, 1.25rem) clamp(1rem, 2.6vw, 2rem);
+}
+
+.pd-intro-body {
+  padding: clamp(0.875rem, 2.2dvh, 1.5rem) clamp(1rem, 2.6vw, 2rem);
+  gap: clamp(0.875rem, 2.2dvh, 1.375rem);
+}
+
+.pd-intro-headline {
+  font-size: clamp(1.375rem, 1.15rem + 1.1vw, 1.875rem);
+  line-height: 1.18;
+}
+
+.pd-intro-quote {
+  font-size: clamp(0.8125rem, 0.78rem + 0.2vw, 0.9375rem);
+  line-height: 1.5;
+}
+
+.pd-intro-dev-photo {
+  width: 5.75rem;
+  height: 5.75rem;
+}
+
+@media (min-width: 640px) {
+  .pd-intro-dev-photo {
+    width: clamp(7.25rem, 18.5dvh, 10.5rem);
+    height: clamp(7.5rem, 19.5dvh, 10.75rem);
+  }
+}
+
+.pd-intro-cta {
+  padding: clamp(0.75rem, 1.8dvh, 1.125rem) clamp(1rem, 2.6vw, 2rem);
+}
+
+/* Shorter laptop / compact landscape viewports (<= 780px height) */
+@media (max-height: 780px) and (min-width: 640px) {
+  .pd-intro-stage {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .pd-intro-header {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .pd-intro-body {
+    padding-top: 0.875rem;
+    padding-bottom: 0.875rem;
+    gap: 0.875rem;
+  }
+
+  .pd-intro-dev-photo {
+    width: clamp(6.75rem, 19dvh, 9rem);
+    height: clamp(7rem, 20dvh, 9.25rem);
+  }
+
+  .pd-intro-cta {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+}
+
+/* Very short laptop / split-screen viewports (<= 640px height) */
+@media (max-height: 640px) and (min-width: 640px) {
+  .pd-intro-stage {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+
+  .pd-intro-header {
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+  }
+
+  .pd-intro-body {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+    gap: 0.625rem;
+  }
+
+  .pd-intro-headline {
+    font-size: 1.25rem;
+  }
+
+  .pd-intro-quote {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  .pd-intro-dev-photo {
+    width: 6.5rem;
+    height: 6.75rem;
+  }
+
+  .pd-intro-cta {
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+  }
+}
+
+/* On narrow mobile screens, allow natural card height without inner clipping */
+@media (max-width: 639px) {
+  .pd-intro-card {
+    max-height: none;
+  }
+}
+

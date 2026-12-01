@@ -8,13 +8,17 @@ function resolveDefaultTempStorageDir(): string {
   if (configured) {
     return path.resolve(process.cwd(), configured);
   }
-  if (process.platform === 'win32') {
+  if (
+    process.platform === 'win32' ||
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.K_SERVICE)
+  ) {
     return path.join(os.tmpdir(), 'PrintDesk', 'temp-storage');
   }
   return path.resolve(process.cwd(), '.printdesk_temp_storage');
 }
 
-const STORAGE_ROOT = resolveDefaultTempStorageDir();
+let STORAGE_ROOT = resolveDefaultTempStorageDir();
 
 export const ALLOWED_MIME_TYPES: Record<string, string> = {
   'application/pdf': '.pdf',
@@ -67,7 +71,17 @@ function assertSafePath(targetPath: string): string {
 }
 
 export async function ensureStorageRoot(): Promise<void> {
-  await fs.mkdir(STORAGE_ROOT, { recursive: true, mode: 0o700 });
+  try {
+    await fs.mkdir(STORAGE_ROOT, { recursive: true, mode: 0o700 });
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EACCES' || code === 'EROFS' || code === 'EPERM') {
+      STORAGE_ROOT = path.join(os.tmpdir(), 'PrintDesk', 'temp-storage');
+      await fs.mkdir(STORAGE_ROOT, { recursive: true, mode: 0o700 });
+      return;
+    }
+    throw error;
+  }
 }
 
 export async function savePrivateTempFile(params: {

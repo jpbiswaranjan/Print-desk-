@@ -57,12 +57,12 @@ export const LiveClockCard: React.FC<LiveClockCardProps> = ({
   return (
     <section
       aria-label="Local System Date and Time"
-      className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-5 shadow-xs flex flex-col justify-between gap-4 h-full"
+      className="pd-card-3d pd-tilt-card pd-card-pad bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-5 flex flex-col justify-between gap-4 h-full"
     >
       {/* Top Label */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-          <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+          <Clock className="w-4 h-4 pd-accent-text shrink-0" />
           <span>Local Counter Time</span>
         </div>
         <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
@@ -79,7 +79,7 @@ export const LiveClockCard: React.FC<LiveClockCardProps> = ({
           >
             {timeDigits}
           </span>
-          <span className="text-base sm:text-lg font-bold font-mono text-blue-600 dark:text-blue-400">
+          <span className="text-base sm:text-lg font-bold font-mono pd-accent-text">
             {period}
           </span>
         </div>
@@ -104,7 +104,7 @@ export const LiveClockCard: React.FC<LiveClockCardProps> = ({
             <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wide">
               QR Jobs
             </div>
-            <div className="text-base font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
+            <div className="text-base font-bold font-mono tabular-nums pd-accent-text mt-0.5">
               {cloudCount}
             </div>
           </div>
@@ -131,7 +131,7 @@ export const LiveClockCard: React.FC<LiveClockCardProps> = ({
           <button
             type="button"
             onClick={onConfigurePrinters}
-            className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0"
+            className="pd-accent-text hover:underline font-medium shrink-0"
           >
             Printers
           </button>

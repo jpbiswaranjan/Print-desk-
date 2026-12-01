@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,15 +13,19 @@ import {
   RefreshCw,
   Search,
   Server,
+  ServerOff,
+  Settings2,
   ShieldCheck,
   ShieldOff,
   Sun,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { PrintDeskLogo } from '../components/PrintDeskLogo';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
+  AdminApiError,
   adminClearStationDocuments,
   adminDeleteStation,
   adminRotateStationQr,
@@ -46,17 +50,15 @@ type PendingAdminAction =
   | { type: 'delete-station'; station: PcStationSummary }
   | null;
 
-const THEME_STORAGE_KEY = 'printdesk_theme';
-
-function readSavedTheme(): 'dark' | 'light' {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // ignore storage access errors
-  }
-  return 'dark';
-}
+type AdminGateState =
+  | 'signed_out'
+  | 'verifying'
+  | 'authorized_opening'
+  | 'authorized'
+  | 'session_expired'
+  | 'not_authorized'
+  | 'backend_unavailable'
+  | 'config_missing';
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -76,10 +78,11 @@ function formatDateTime(iso: string | null | undefined): string {
 export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   const { user, loading: authLoading, error: authError, signInWithGoogle, logout, getIdToken } =
     useAuth();
+  const { preferences, setTheme } = usePreferences();
+  const theme = preferences.theme;
 
-  const [theme, setTheme] = useState<'dark' | 'light'>(readSavedTheme);
   const [signingIn, setSigningIn] = useState(false);
-  const [verifyingSession, setVerifyingSession] = useState(false);
+  const [gateState, setGateState] = useState<AdminGateState>('verifying');
   const [sessionStatus, setSessionStatus] = useState<AdminSessionStatus | null>(null);
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
@@ -93,14 +96,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   const [togglingPcId, setTogglingPcId] = useState<string | null>(null);
   const [runningCleanup, setRunningCleanup] = useState(false);
 
+  // Monotonic run counter prevents race conditions and infinite verification loops
+  const verifyRunIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore storage errors
-    }
-  }, [theme]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const showNotice = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -109,54 +114,222 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
     }, 5000);
   }, []);
 
-  const loadOverviewData = useCallback(
-    async (forceRefreshToken = false) => {
-      const token = await getIdToken(forceRefreshToken);
-      if (!token) {
-        setSessionStatus({ authenticated: false, isAdmin: false });
+  const applySessionResultToGate = useCallback((session: AdminSessionStatus) => {
+    setSessionStatus(session);
+    if (session.authenticated && session.isAdmin) {
+      return true;
+    }
+
+    setOverview(null);
+
+    if (session.code === 'ADMIN_CONFIG_MISSING' || session.code === 'FIREBASE_CONFIG_MISSING') {
+      setGateState('config_missing');
+      setPageError(null);
+      return false;
+    }
+
+    if (session.code === 'NOT_AUTHORIZED' || session.code === 'EMAIL_NOT_VERIFIED') {
+      setGateState('not_authorized');
+      setPageError(null);
+      return false;
+    }
+
+    if (
+      session.code === 'UNAUTHENTICATED' ||
+      session.code === 'TOKEN_EXPIRED' ||
+      session.code === 'INVALID_TOKEN'
+    ) {
+      setGateState('session_expired');
+      setPageError(null);
+      return false;
+    }
+
+    setGateState('backend_unavailable');
+    setPageError(session.error || 'Unable to reach the PrintDesk cloud server.');
+    return false;
+  }, []);
+
+  /**
+   * Reliable admin verification flow:
+   * 1. Obtains current Firebase ID token
+   * 2. Verifies against `/api/admin/me` via `X-Firebase-Auth`
+   * 3. On 401 token expiration, safely refreshes token ONCE (`getIdToken(true)`) and retries
+   * 4. Prevents infinite loops via monotonic run ID
+   * 5. Distinguishes authorized, expired, not-authorized, backend-unavailable, and config-missing
+   */
+  const verifyAndLoadOverview = useCallback(
+    async (options?: { forceRefreshToken?: boolean; backgroundRefresh?: boolean }) => {
+      const runId = ++verifyRunIdRef.current;
+      const forceInitialRefresh = Boolean(options?.forceRefreshToken);
+      const isBackgroundRefresh = Boolean(options?.backgroundRefresh);
+
+      if (!isBackgroundRefresh) {
+        setGateState('verifying');
+      }
+      setPageError(null);
+
+      let token: string | null = null;
+      try {
+        token = await getIdToken(forceInitialRefresh);
+      } catch {
+        if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
         setOverview(null);
+        setGateState('session_expired');
         return;
       }
 
-      setVerifyingSession(true);
-      setPageError(null);
-      try {
-        const session = await fetchAdminSession(token);
-        setSessionStatus(session);
+      if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
 
-        if (!session.authenticated || !session.isAdmin) {
+      if (!token) {
+        setSessionStatus({
+          authenticated: false,
+          isAdmin: false,
+          code: 'UNAUTHENTICATED',
+          httpStatus: 401,
+        });
+        setOverview(null);
+        setGateState('signed_out');
+        return;
+      }
+
+      let session = await fetchAdminSession(token);
+      if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
+
+      // Automatic single forced token refresh when a cached Firebase ID token has expired
+      if (
+        !session.isAdmin &&
+        !forceInitialRefresh &&
+        session.httpStatus === 401 &&
+        session.retryableWithRefresh
+      ) {
+        try {
+          const refreshedToken = await getIdToken(true);
+          if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
+          if (refreshedToken) {
+            token = refreshedToken;
+            session = await fetchAdminSession(refreshedToken);
+            if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
+          }
+        } catch {
+          if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
           setOverview(null);
+          setGateState('session_expired');
           return;
         }
+      }
 
-        setLoadingOverview(true);
-        const data = await fetchAdminOverview(token);
-        setOverview(data);
-      } catch (err: unknown) {
-        setPageError(
-          err instanceof Error ? err.message : 'Unable to reach the PrintDesk cloud backend.'
-        );
-      } finally {
-        setVerifyingSession(false);
+      const authorized = applySessionResultToGate(session);
+      if (!authorized) {
         setLoadingOverview(false);
+        return;
+      }
+
+      if (!isBackgroundRefresh) {
+        setGateState('authorized_opening');
+      }
+      setLoadingOverview(true);
+
+      try {
+        const data = await fetchAdminOverview(token);
+        if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
+        setOverview(data);
+        setGateState('authorized');
+      } catch (err: unknown) {
+        if (!mountedRef.current || runId !== verifyRunIdRef.current) return;
+        if (err instanceof AdminApiError) {
+          if (err.status === 401) {
+            setOverview(null);
+            setGateState('session_expired');
+            return;
+          }
+          if (err.code === 'ADMIN_CONFIG_MISSING' || err.code === 'FIREBASE_CONFIG_MISSING') {
+            setOverview(null);
+            setGateState('config_missing');
+            return;
+          }
+          if (err.status === 403) {
+            setOverview(null);
+            setGateState('not_authorized');
+            return;
+          }
+          setPageError(err.message);
+          if (!isBackgroundRefresh) {
+            setGateState('backend_unavailable');
+          }
+        } else {
+          setPageError(
+            err instanceof Error ? err.message : 'Unable to reach the PrintDesk cloud server.'
+          );
+          if (!isBackgroundRefresh) {
+            setGateState('backend_unavailable');
+          }
+        }
+      } finally {
+        if (mountedRef.current && runId === verifyRunIdRef.current) {
+          setLoadingOverview(false);
+        }
+      }
+    },
+    [getIdToken, applySessionResultToGate]
+  );
+
+  // Trigger verification whenever signed-in Firebase user UID changes (never loops on same user)
+  const currentUserUid = user?.uid ?? null;
+  useEffect(() => {
+    if (authLoading) {
+      setGateState('verifying');
+      return;
+    }
+    if (!currentUserUid) {
+      verifyRunIdRef.current += 1;
+      setSessionStatus(null);
+      setOverview(null);
+      setPageError(null);
+      setGateState('signed_out');
+      return;
+    }
+    void verifyAndLoadOverview({ forceRefreshToken: false, backgroundRefresh: false });
+  }, [authLoading, currentUserUid, verifyAndLoadOverview]);
+
+  /**
+   * Executes an authenticated admin action with automatic 1-time forced token refresh on 401.
+   */
+  const runWithFreshAdminToken = useCallback(
+    async <T,>(action: (token: string) => Promise<T>): Promise<T | null> => {
+      let token = await getIdToken(false);
+      if (!token) {
+        setGateState('session_expired');
+        return null;
+      }
+      try {
+        return await action(token);
+      } catch (err: unknown) {
+        if (err instanceof AdminApiError && err.status === 401) {
+          const refreshed = await getIdToken(true);
+          if (!refreshed) {
+            setGateState('session_expired');
+            return null;
+          }
+          try {
+            return await action(refreshed);
+          } catch (retryErr: unknown) {
+            if (retryErr instanceof AdminApiError && retryErr.status === 401) {
+              setOverview(null);
+              setGateState('session_expired');
+              return null;
+            }
+            throw retryErr;
+          }
+        }
+        throw err;
       }
     },
     [getIdToken]
   );
 
-  useEffect(() => {
-    if (authLoading) return;
-    if (!user) {
-      setSessionStatus(null);
-      setOverview(null);
-      setPageError(null);
-      return;
-    }
-    void loadOverviewData(false);
-  }, [authLoading, user, loadOverviewData]);
-
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
+    setPageError(null);
     try {
       await signInWithGoogle();
     } finally {
@@ -165,24 +338,28 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   };
 
   const handleSignOut = async () => {
+    verifyRunIdRef.current += 1;
     setOverview(null);
     setSessionStatus(null);
+    setPageError(null);
+    setGateState('signed_out');
     await logout();
   };
 
   const handleToggleStationUploads = async (station: PcStationSummary) => {
-    const token = await getIdToken();
-    if (!token) return;
     setTogglingPcId(station.pcId);
     try {
-      const updated = await adminToggleStationUploads(token, station.pcId, !station.uploadsEnabled);
+      const updated = await runWithFreshAdminToken((token) =>
+        adminToggleStationUploads(token, station.pcId, !station.uploadsEnabled)
+      );
+      if (!updated) return;
       showNotice(
         'success',
         updated.uploadsEnabled
           ? `Resumed QR uploads for ${station.pcId}.`
           : `Paused QR uploads for ${station.pcId}.`
       );
-      await loadOverviewData(false);
+      await verifyAndLoadOverview({ backgroundRefresh: true });
     } catch (err: unknown) {
       showNotice(
         'error',
@@ -195,31 +372,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
 
   const handleConfirmPendingAction = async () => {
     if (!pendingAction) return;
-    const token = await getIdToken();
-    if (!token) return;
     setActionBusy(true);
     try {
-      if (pendingAction.type === 'rotate-qr') {
-        await adminRotateStationQr(token, pendingAction.station.pcId);
-        showNotice(
-          'success',
-          `Issued a new permanent QR upload code for ${pendingAction.station.pcId}. Previous QR stickers are invalidated.`
-        );
-      } else if (pendingAction.type === 'clear-docs') {
-        const result = await adminClearStationDocuments(token, pendingAction.station.pcId);
-        showNotice(
-          'success',
-          `Wiped ${result.deletedFiles} temporary file(s) and cleared ${result.clearedJobs} pending job(s) on ${pendingAction.station.pcId}.`
-        );
-      } else if (pendingAction.type === 'delete-station') {
-        const result = await adminDeleteStation(token, pendingAction.station.pcId);
-        showNotice(
-          'success',
-          `Deleted station ${result.pcId} and removed ${result.deletedFiles} stored file(s).`
-        );
-      }
+      const done = await runWithFreshAdminToken(async (token) => {
+        if (pendingAction.type === 'rotate-qr') {
+          await adminRotateStationQr(token, pendingAction.station.pcId);
+          showNotice(
+            'success',
+            `Issued a new permanent QR upload code for ${pendingAction.station.pcId}. Previous QR stickers are invalidated.`
+          );
+        } else if (pendingAction.type === 'clear-docs') {
+          const result = await adminClearStationDocuments(token, pendingAction.station.pcId);
+          showNotice(
+            'success',
+            `Wiped ${result.deletedFiles} temporary file(s) and cleared ${result.clearedJobs} pending job(s) on ${pendingAction.station.pcId}.`
+          );
+        } else if (pendingAction.type === 'delete-station') {
+          const result = await adminDeleteStation(token, pendingAction.station.pcId);
+          showNotice(
+            'success',
+            `Deleted station ${result.pcId} and removed ${result.deletedFiles} stored file(s).`
+          );
+        }
+        return true;
+      });
+      if (!done) return;
       setPendingAction(null);
-      await loadOverviewData(false);
+      await verifyAndLoadOverview({ backgroundRefresh: true });
     } catch (err: unknown) {
       showNotice(
         'error',
@@ -231,16 +410,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   };
 
   const handleRunExpiredCleanup = async () => {
-    const token = await getIdToken();
-    if (!token) return;
     setRunningCleanup(true);
     try {
-      const result = await adminTriggerExpiredCleanup(token);
+      const result = await runWithFreshAdminToken((token) => adminTriggerExpiredCleanup(token));
+      if (!result) return;
       showNotice(
         'success',
         `Cleanup finished: ${result.expiredDeleted} expired job file(s) deleted (${result.expiredFailed} failed).`
       );
-      await loadOverviewData(false);
+      await verifyAndLoadOverview({ backgroundRefresh: true });
     } catch (err: unknown) {
       showNotice(
         'error',
@@ -318,18 +496,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   }, [pendingAction]);
 
   // --------------------------------------------------------------------------
-  // STATE 1: Checking Firebase Auth or Verifying Server Admin Session
+  // STATE 1: Verifying administrator… OR Authorized — opening dashboard.
   // --------------------------------------------------------------------------
-  if (authLoading || (user && verifyingSession && !overview && !sessionStatus)) {
+  if (authLoading || gateState === 'verifying' || gateState === 'authorized_opening') {
+    const isOpening = gateState === 'authorized_opening';
     return (
-      <div className="min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 text-center space-y-3">
-          <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-blue-400 mx-auto" />
+      <div className="pd-canvas-bg min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="pd-animate-enter pd-card-3d w-full max-w-sm bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 text-center space-y-3">
+          {isOpening ? (
+            <CheckCircle2 className="w-7 h-7 text-emerald-600 dark:text-emerald-400 mx-auto pd-success-pop" />
+          ) : (
+            <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-blue-400 mx-auto" />
+          )}
           <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            Verifying administrator session
+            {isOpening ? 'Authorized — opening dashboard.' : 'Verifying administrator…'}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Checking server-side permissions with PrintDesk Cloud...
+            {isOpening
+              ? 'Loading live station status and cloud fleet metrics.'
+              : 'Checking Firebase credentials with PrintDesk Cloud.'}
           </p>
         </div>
       </div>
@@ -337,14 +522,63 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   }
 
   // --------------------------------------------------------------------------
-  // STATE 2: Unauthenticated OR Signed-in Non-Admin (403)
+  // STATE 2: Signed Out / Session Expired / Not Authorized / Backend Unavailable / Config Missing
   // --------------------------------------------------------------------------
-  const isVerifiedAdmin = Boolean(user && sessionStatus?.authenticated && sessionStatus?.isAdmin);
+  if (gateState !== 'authorized' || !user) {
+    const gateCopy = (() => {
+      switch (gateState) {
+        case 'session_expired':
+          return {
+            title: 'Session expired — sign in again.',
+            description:
+              'Your administrator sign-in session is no longer valid or has expired. Sign in again to continue.',
+            icon: <KeyRound className="w-5 h-5" />,
+            iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+            alertText: authError || sessionStatus?.error || null,
+          };
+        case 'not_authorized':
+          return {
+            title: "Not authorized — this account doesn't have admin privileges.",
+            description:
+              sessionStatus?.code === 'EMAIL_NOT_VERIFIED'
+                ? 'Your signed-in account email is not verified. Verify your account email or sign in with an authorized administrator account.'
+                : `Signed in as ${user?.email || 'this account'}, which is not authorized for PrintDesk fleet administration.`,
+            icon: <ShieldOff className="w-5 h-5" />,
+            iconBg: 'bg-red-500/15 text-red-600 dark:text-red-400',
+            alertText: authError || null,
+          };
+        case 'backend_unavailable':
+          return {
+            title: 'Backend unavailable — retry connection.',
+            description:
+              'PrintDesk could not reach the cloud server to verify your administrator session. Check your connection or backend availability and try again.',
+            icon: <ServerOff className="w-5 h-5" />,
+            iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+            alertText: pageError || sessionStatus?.error || authError || null,
+          };
+        case 'config_missing':
+          return {
+            title: 'Configuration missing — administrator setup is incomplete.',
+            description:
+              'Server-side administrator authorization has not been completed yet. An administrator must finish configuring server environment settings before this console can be accessed.',
+            icon: <Settings2 className="w-5 h-5" />,
+            iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+            alertText: authError || null,
+          };
+        default:
+          return {
+            title: 'Administrator Sign-In',
+            description:
+              'Sign in with an authorized Google administrator account to manage counter stations, QR security resets, and cloud maintenance.',
+            icon: <ShieldCheck className="w-5 h-5" />,
+            iconBg: 'bg-blue-500/15 text-blue-600 dark:text-blue-400',
+            alertText: authError || null,
+          };
+      }
+    })();
 
-  if (!isVerifiedAdmin) {
-    const isSignedInNonAdmin = Boolean(user && sessionStatus && !sessionStatus.isAdmin);
     return (
-      <div className="min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex flex-col">
+      <div className="pd-canvas-bg min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex flex-col">
         <header className="h-14 bg-white dark:bg-[#111722] border-b border-slate-200 dark:border-[#243044] px-4 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <PrintDeskLogo size="sm" />
@@ -357,8 +591,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setTheme((curr) => (curr === 'dark' ? 'light' : 'dark'))}
-              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-[#2B3950] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132]"
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="pd-btn-surface pd-btn-icon h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-[#2B3950] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132]"
               aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -366,7 +600,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             <button
               type="button"
               onClick={onNavigateHome}
-              className="h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182132] inline-flex items-center gap-1.5"
+              className="pd-btn-surface h-8 px-3 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182132] inline-flex items-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Return to PrintDesk
@@ -375,72 +609,96 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <div className="w-full max-w-md bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 sm:p-8 space-y-5">
+          <div className="pd-animate-enter pd-card-3d pd-tilt-card w-full max-w-md bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-6 sm:p-8 space-y-5">
             <div className="flex items-start gap-3.5">
               <div
-                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                  isSignedInNonAdmin
-                    ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                    : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                }`}
+                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${gateCopy.iconBg}`}
               >
-                {isSignedInNonAdmin ? (
-                  <ShieldOff className="w-5 h-5" />
-                ) : (
-                  <ShieldCheck className="w-5 h-5" />
-                )}
+                {gateCopy.icon}
               </div>
               <div className="space-y-1">
-                <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-                  {isSignedInNonAdmin ? 'Administrator Access Denied' : 'Administrator Sign-In'}
+                <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-white leading-snug">
+                  {gateCopy.title}
                 </h1>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {isSignedInNonAdmin
-                    ? `Signed in as ${user?.email || 'unknown account'}, which is not authorized for PrintDesk fleet administration.`
-                    : 'Sign in with an authorized Google administrator account to manage counter stations, QR security resets, and cloud maintenance.'}
+                  {gateCopy.description}
                 </p>
               </div>
             </div>
 
-            {(authError || pageError || sessionStatus?.error) && (
+            {gateCopy.alertText && (
               <div
                 role="alert"
                 className="p-3 rounded-lg bg-red-50 dark:bg-[#2A1318] border border-red-200 dark:border-red-800/70 text-xs text-red-700 dark:text-red-300 flex items-start gap-2"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{authError || pageError || sessionStatus?.error}</span>
+                <span>{gateCopy.alertText}</span>
               </div>
             )}
 
             <div className="space-y-2.5 pt-1">
-              {!user ? (
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => void handleGoogleSignIn()}
-                  className="w-full h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  {signingIn ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4" />
+              {!user || gateState === 'session_expired' ? (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="pd-btn-primary w-full h-10 px-4 rounded-lg disabled:opacity-50 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {signingIn ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4" />
+                    )}
+                    <span>
+                      {signingIn
+                        ? 'Opening Google Sign-In...'
+                        : gateState === 'session_expired'
+                          ? 'Sign in again with Google'
+                          : 'Sign in with Google'}
+                    </span>
+                  </button>
+                  {user && gateState === 'session_expired' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void verifyAndLoadOverview({
+                          forceRefreshToken: true,
+                          backgroundRefresh: false,
+                        })
+                      }
+                      className="pd-btn-surface w-full h-10 px-4 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C2536] inline-flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Retry Verification
+                    </button>
                   )}
-                  <span>{signingIn ? 'Opening Google Sign-In...' : 'Sign in with Google'}</span>
-                </button>
+                </div>
               ) : (
                 <div className="flex flex-col sm:flex-row gap-2">
                   <button
                     type="button"
-                    onClick={() => void loadOverviewData(true)}
-                    className="flex-1 h-10 px-4 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C2536] inline-flex items-center justify-center gap-1.5"
+                    onClick={() =>
+                      void verifyAndLoadOverview({
+                        forceRefreshToken: true,
+                        backgroundRefresh: false,
+                      })
+                    }
+                    className={`flex-1 h-10 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                      gateState === 'backend_unavailable' || gateState === 'config_missing'
+                        ? 'pd-btn-primary'
+                        : 'pd-btn-surface border border-slate-300 dark:border-[#2B3950] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C2536]'
+                    }`}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    Retry Verification
+                    {gateState === 'backend_unavailable'
+                      ? 'Retry Connection'
+                      : 'Retry Verification'}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleSignOut()}
-                    className="flex-1 h-10 px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                    className="pd-btn-surface flex-1 h-10 px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Sign Out
@@ -451,7 +709,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
               <button
                 type="button"
                 onClick={onNavigateHome}
-                className="w-full h-10 px-4 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C2536] inline-flex items-center justify-center gap-1.5"
+                className="pd-btn-surface w-full h-10 px-4 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C2536] inline-flex items-center justify-center gap-1.5"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Normal User Workspace
@@ -471,7 +729,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
   // STATE 3: Verified Server-Authorized Admin Console
   // --------------------------------------------------------------------------
   return (
-    <div className="min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="pd-canvas-bg min-h-screen bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 h-14 bg-white dark:bg-[#111722] border-b border-slate-200 dark:border-[#243044] px-4 sm:px-6 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -479,7 +737,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
           <div className="flex items-center gap-2 text-sm font-semibold truncate">
             <span>PrintDesk</span>
             <span className="text-slate-400">/</span>
-            <span className="text-blue-600 dark:text-blue-400">Admin Console</span>
+            <span className="pd-accent-text">Admin Console</span>
           </div>
         </div>
 
@@ -490,8 +748,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
           <button
             type="button"
             disabled={loadingOverview}
-            onClick={() => void loadOverviewData(false)}
-            className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182132] inline-flex items-center gap-1.5 disabled:opacity-50"
+            onClick={() => void verifyAndLoadOverview({ backgroundRefresh: true })}
+            className="pd-btn-surface h-8 px-2.5 rounded-lg border border-slate-300 dark:border-[#2B3950] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182132] inline-flex items-center gap-1.5 disabled:opacity-50"
             title="Refresh live cloud overview"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
@@ -499,8 +757,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
           </button>
           <button
             type="button"
-            onClick={() => setTheme((curr) => (curr === 'dark' ? 'light' : 'dark'))}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-[#2B3950] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132]"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className="pd-btn-surface h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-[#2B3950] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#182132]"
             aria-label="Toggle theme"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -552,7 +810,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             <span>{pageError}</span>
             <button
               type="button"
-              onClick={() => void loadOverviewData(false)}
+              onClick={() => void verifyAndLoadOverview({ backgroundRefresh: true })}
               className="px-2.5 py-1 rounded border border-red-300 dark:border-red-700 font-semibold"
             >
               Retry
@@ -562,7 +820,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
 
         {/* Metrics Strip */}
         <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Cloud SQL
             </div>
@@ -574,7 +832,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             </div>
           </div>
 
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Stations Online
             </div>
@@ -584,17 +842,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             <div className="text-[11px] text-slate-500 dark:text-slate-400">Registered counters</div>
           </div>
 
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Pending Jobs
             </div>
-            <div className="text-lg font-semibold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+            <div className="text-lg font-semibold font-mono tabular-nums pd-accent-text">
               {overview?.counts.pendingJobs ?? '—'}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">Awaiting print</div>
           </div>
 
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Completed Jobs
             </div>
@@ -606,7 +864,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             </div>
           </div>
 
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Active Temp Files
             </div>
@@ -616,7 +874,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             <div className="text-[11px] text-slate-500 dark:text-slate-400">Stored on server</div>
           </div>
 
-          <div className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
+          <div className="pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-4 space-y-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Live Sockets
             </div>
@@ -628,7 +886,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
         </section>
 
         {/* Registered Stations Fleet Table */}
-        <section className="bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden">
+        <section className="pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -778,7 +1036,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
 
         {/* Bottom Grid: Recent Jobs Audit + Cloud Maintenance */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <section className="lg:col-span-8 bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden">
+          <section className="lg:col-span-8 pd-card-3d pd-tilt-card pd-tilt-subtle bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-[#243044] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -865,7 +1123,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
             </div>
           </section>
 
-          <section className="lg:col-span-4 bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-5 space-y-5 self-start">
+          <section className="lg:col-span-4 pd-card-3d pd-tilt-card bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-xl p-5 space-y-5 self-start">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                 <Server className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -896,9 +1154,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
                   CORS Allowlist Mode
                 </dt>
                 <dd className="font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                  {overview?.health.strictCorsConfigured ? 'Explicit Allowlist' : 'Vercel + Default'}
+                  {overview?.health.strictCorsConfigured
+                    ? `Explicit (${overview.configDiagnostics?.explicitCorsOriginCount ?? 1})`
+                    : 'Cloudflare / Vercel Default'}
                 </dd>
               </div>
+              {overview?.configDiagnostics && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Admin Allowlist Source
+                  </dt>
+                  <dd className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {overview.configDiagnostics.adminSource === 'both'
+                      ? 'ADMIN_UIDS + ADMIN_EMAILS'
+                      : overview.configDiagnostics.adminSource === 'uids'
+                        ? 'ADMIN_UIDS'
+                        : overview.configDiagnostics.adminSource === 'emails'
+                          ? 'ADMIN_EMAILS'
+                          : 'Custom Claim'}
+                  </dd>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-[11px] text-slate-500 dark:text-slate-400">
                   Last Verified
@@ -908,6 +1184,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigateHome }) => {
                 </dd>
               </div>
             </dl>
+
+            {overview?.configDiagnostics && overview.configDiagnostics.issues.length > 0 && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-1.5">
+                <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Configuration Notice ({overview.configDiagnostics.issues.length})
+                  </span>
+                </div>
+                <ul className="space-y-1 text-[11px] text-amber-700 dark:text-amber-200/90">
+                  {overview.configDiagnostics.issues.map((issue, idx) => (
+                    <li key={`${issue.variable}-${idx}`} className="leading-snug">
+                      <span className="font-mono font-semibold">{issue.variable}:</span>{' '}
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="pt-4 border-t border-slate-200 dark:border-[#243044] space-y-2.5">
               <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">

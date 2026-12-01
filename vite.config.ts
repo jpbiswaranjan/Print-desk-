@@ -34,9 +34,12 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Allow proxied preview hostnames (e.g. Google AI Studio Cloud Run dev URLs)
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
+      // When enabled, leaving clientPort undefined makes Vite emit hmrPort = null
+      // so the browser proxies WebSockets over the page's own HTTPS/443 or local port.
+      hmr: process.env.DISABLE_HMR === 'true' ? false : { clientPort: undefined },
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

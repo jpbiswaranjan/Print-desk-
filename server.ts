@@ -1,8 +1,8 @@
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -34,7 +34,7 @@ import {
   wipeFilesForJobs,
 } from './src/server/repository.ts';
 import {
-  extractBearerToken,
+  extractAuthToken,
   requireAdmin,
   verifyAdminIdentity,
   type AuthRequest,
@@ -54,9 +54,16 @@ import {
   type PrintSettings,
 } from './src/shared/types.ts';
 
-dotenv.config();
+import {
+  logBackendConfigReport,
+  validateBackendConfig,
+} from './src/server/configValidation.ts';
 
-const PORT = Number(process.env.PORT) || 3000;
+const backendConfigReport = validateBackendConfig();
+
+const rawPort = Number(process.env.PORT);
+const PORT =
+  Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const MAX_PENDING_JOBS_PER_PC = 40;
 
@@ -64,20 +71,34 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
 
-const EXPLICIT_ALLOWED_ORIGINS = new Set<string>([
-  'app://printdesk',
-  'http://localhost:3000',
-  'http://localhost:5173',
-]);
+function normalizeAllowedOrigin(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed === '*') return null;
+  if (trimmed === 'app://printdesk') return trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.host ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+const EXPLICIT_ALLOWED_ORIGINS = new Set<string>(['app://printdesk']);
+if (!IS_PRODUCTION) {
+  EXPLICIT_ALLOWED_ORIGINS.add('http://localhost:3000');
+  EXPLICIT_ALLOWED_ORIGINS.add('http://localhost:5173');
+}
 
 const configuredOriginsRaw = [
   process.env.CORS_ALLOWED_ORIGINS || '',
   process.env.VERCEL_FRONTEND_URL || '',
+  process.env.CLOUDFLARE_FRONTEND_URL || '',
 ]
   .join(',')
   .split(',')
-  .map((item) => item.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+  .map((item) => normalizeAllowedOrigin(item))
+  .filter((origin): origin is string => Boolean(origin));
 
 for (const origin of configuredOriginsRaw) {
   EXPLICIT_ALLOWED_ORIGINS.add(origin);
@@ -85,10 +106,21 @@ for (const origin of configuredOriginsRaw) {
 
 const HAS_STRICT_CORS_ALLOWLIST = configuredOriginsRaw.length > 0;
 const VERCEL_ORIGIN_PATTERN = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/i;
+const CLOUDFLARE_PAGES_ORIGIN_PATTERN = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.pages\.dev$/i;
+const CLOUDFLARE_WORKERS_ORIGIN_PATTERN = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev$/i;
 
 function isAllowedCrossOrigin(origin: string): boolean {
-  if (EXPLICIT_ALLOWED_ORIGINS.has(origin)) return true;
-  if (!HAS_STRICT_CORS_ALLOWLIST && VERCEL_ORIGIN_PATTERN.test(origin)) return true;
+  const normalized = normalizeAllowedOrigin(origin);
+  if (!normalized) return false;
+  if (EXPLICIT_ALLOWED_ORIGINS.has(normalized)) return true;
+  if (
+    !HAS_STRICT_CORS_ALLOWLIST &&
+    (VERCEL_ORIGIN_PATTERN.test(normalized) ||
+      CLOUDFLARE_PAGES_ORIGIN_PATTERN.test(normalized) ||
+      CLOUDFLARE_WORKERS_ORIGIN_PATTERN.test(normalized))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -97,17 +129,22 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   const origin = req.headers.origin;
-  if (origin && isAllowedCrossOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, x-upload-code, Authorization, Cache-Control, Pragma'
-    );
-    res.setHeader('Access-Control-Max-Age', '86400');
-    if (req.method === 'OPTIONS') {
-      return res.status(204).end();
+  if (origin) {
+    if (isAllowedCrossOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, x-upload-code, Authorization, X-Firebase-Auth, Cache-Control, Pragma'
+      );
+      res.setHeader('Access-Control-Max-Age', '86400');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.setHeader('Vary', 'Origin');
+      return res.status(403).json({ error: 'Origin not allowed by CORS policy.' });
     }
   }
   return next();
@@ -225,6 +262,7 @@ app.get('/api/health', async (_req, res) => {
       database: 'connected',
       uploadService: 'ready',
       latencyMs: Date.now() - start,
+      configStatus: backendConfigReport.publicStatus,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
@@ -233,7 +271,10 @@ app.get('/api/health', async (_req, res) => {
       ok: false,
       database: 'offline',
       uploadService: 'unavailable',
-      error: 'Cloud database is currently unreachable.',
+      configStatus: backendConfigReport.publicStatus,
+      error: backendConfigReport.publicStatus.databaseConfigured
+        ? 'Cloud database is currently unreachable.'
+        : 'Cloud database configuration is incomplete on the server.',
       timestamp: new Date().toISOString(),
     });
   }
@@ -243,39 +284,48 @@ app.get('/api/health', async (_req, res) => {
 // Protected Admin Console Routes (Verified Server-Side via Firebase Auth)
 // ============================================================================
 app.get('/api/admin/me', async (req, res) => {
-  const token = extractBearerToken(req);
+  res.setHeader('Cache-Control', 'no-store');
+  const token = extractAuthToken(req);
   if (!token) {
     return res.status(401).json({
       authenticated: false,
       isAdmin: false,
+      code: 'UNAUTHENTICATED',
       error: 'Administrator sign-in required.',
     });
   }
-  try {
-    const { decoded, isAdmin } = await verifyAdminIdentity(token);
-    if (!isAdmin) {
-      return res.status(403).json({
-        authenticated: true,
-        isAdmin: false,
-        email: decoded.email || null,
-        name: decoded.name || null,
-        error: 'This account does not have administrator access.',
-      });
-    }
-    return res.json({
-      authenticated: true,
-      isAdmin: true,
-      uid: decoded.uid,
-      email: decoded.email || null,
-      name: decoded.name || null,
-    });
-  } catch {
-    return res.status(401).json({
+
+  const verification = await verifyAdminIdentity(token);
+  if (!verification.ok) {
+    return res.status(verification.httpStatus).json({
       authenticated: false,
       isAdmin: false,
-      error: 'Session expired or invalid. Please sign in again.',
+      code: verification.code,
+      retryableWithRefresh: verification.retryableWithRefresh,
+      error: verification.error,
     });
   }
+
+  if (!verification.isAdmin) {
+    return res.status(verification.httpStatus).json({
+      authenticated: true,
+      isAdmin: false,
+      code: verification.code,
+      uid: verification.decoded.uid,
+      email: verification.decoded.email || null,
+      name: verification.decoded.name || null,
+      error: verification.error,
+    });
+  }
+
+  return res.json({
+    authenticated: true,
+    isAdmin: true,
+    code: 'AUTHORIZED',
+    uid: verification.decoded.uid,
+    email: verification.decoded.email || null,
+    name: verification.decoded.name || null,
+  });
 });
 
 app.get('/api/admin/overview', requireAdmin, async (req: AuthRequest, res) => {
@@ -309,6 +359,7 @@ app.get('/api/admin/overview', requireAdmin, async (req: AuthRequest, res) => {
         strictCorsConfigured: HAS_STRICT_CORS_ALLOWLIST,
         timestamp: new Date().toISOString(),
       },
+      configDiagnostics: backendConfigReport.adminDiagnostics,
       counts: {
         ...counts,
         totalStations: stations.length,
@@ -319,7 +370,7 @@ app.get('/api/admin/overview', requireAdmin, async (req: AuthRequest, res) => {
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unable to load admin overview.';
-    return res.status(503).json({ error: message });
+    return res.status(503).json({ code: 'BACKEND_UNAVAILABLE', error: message });
   }
 });
 
@@ -1407,6 +1458,7 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`PrintDesk server running at http://0.0.0.0:${PORT}`);
+    logBackendConfigReport(backendConfigReport);
   });
 }
 

@@ -6,6 +6,7 @@ import type {
   PrintJobRecord,
   PrintSettings,
 } from '../shared/types';
+import { getBackendConfigErrorMessage } from '../config/envValidation';
 
 function readValidatedOrigin(raw: string | undefined): string {
   const trimmed = raw?.trim();
@@ -83,11 +84,21 @@ export interface StationBootstrapResponse {
   stations: PcStationSummary[];
 }
 
+export interface PublicConfigStatus {
+  databaseConfigured: boolean;
+  firebaseConfigured: boolean;
+  adminConfigured: boolean;
+  corsStrictMode: boolean;
+  configErrorsCount: number;
+  configWarningsCount: number;
+}
+
 export interface HealthResponse {
   ok: boolean;
   database: string;
   uploadService?: string;
   latencyMs?: number;
+  configStatus?: PublicConfigStatus;
   timestamp: string;
   error?: string;
 }
@@ -138,24 +149,27 @@ export async function checkBackendHealth(): Promise<HealthResponse> {
     } catch {
       const htmlFallback =
         contentType.includes('text/html') || text.trim().startsWith('<!');
+      const configError = getBackendConfigErrorMessage();
       return {
         ok: false,
         database: 'offline',
         uploadService: 'unavailable',
         timestamp: new Date().toISOString(),
         error:
-          htmlFallback && !getApiOrigin()
+          configError ||
+          (htmlFallback && !getApiOrigin()
             ? 'Cloud backend URL is not configured. Set VITE_PRINTDESK_BACKEND_URL to your Google Cloud Run backend URL.'
-            : `Cloud backend returned HTTP ${res.status}`,
+            : `Cloud backend returned HTTP ${res.status}`),
       };
     }
   } catch {
+    const configError = getBackendConfigErrorMessage();
     return {
       ok: false,
       database: 'offline',
       uploadService: 'unavailable',
       timestamp: new Date().toISOString(),
-      error: 'Unable to reach cloud backend.',
+      error: configError || 'Unable to reach cloud backend.',
     };
   } finally {
     window.clearTimeout(timeout);
@@ -508,15 +522,62 @@ export function submitCustomerUploadJob(params: {
 }
 
 // ============================================================================
-// Server-Authorized Admin Console API (Requires Verified Firebase Bearer Token)
+// Server-Authorized Admin Console API (Requires Verified Firebase ID Token)
+// Uses `X-Firebase-Auth` instead of `Authorization: Bearer` so Google Cloud Run
+// / GFE / AI Studio edge proxies never intercept Firebase JWTs with an HTML 403.
 // ============================================================================
+export type AdminSessionCode =
+  | 'AUTHORIZED'
+  | 'UNAUTHENTICATED'
+  | 'TOKEN_EXPIRED'
+  | 'INVALID_TOKEN'
+  | 'NOT_AUTHORIZED'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'ADMIN_CONFIG_MISSING'
+  | 'FIREBASE_CONFIG_MISSING'
+  | 'AUTH_SERVICE_UNAVAILABLE'
+  | 'BACKEND_UNAVAILABLE';
+
 export interface AdminSessionStatus {
   authenticated: boolean;
   isAdmin: boolean;
+  code: AdminSessionCode;
+  httpStatus: number;
+  retryableWithRefresh?: boolean;
   uid?: string;
   email?: string | null;
   name?: string | null;
   error?: string;
+}
+
+export class AdminApiError extends Error {
+  status: number;
+  code: AdminSessionCode;
+  retryableWithRefresh: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    code: AdminSessionCode,
+    retryableWithRefresh = false
+  ) {
+    super(message);
+    this.name = 'AdminApiError';
+    this.status = status;
+    this.code = code;
+    this.retryableWithRefresh = retryableWithRefresh;
+  }
+}
+
+export interface AdminConfigDiagnostics extends PublicConfigStatus {
+  adminSource: 'uids' | 'emails' | 'both' | 'none';
+  explicitCorsOriginCount: number;
+  tempStorageCustom: boolean;
+  issues: Array<{
+    severity: 'error' | 'warning';
+    variable: string;
+    message: string;
+  }>;
 }
 
 export interface AdminOverviewResponse {
@@ -532,6 +593,7 @@ export interface AdminOverviewResponse {
     strictCorsConfigured: boolean;
     timestamp: string;
   };
+  configDiagnostics?: AdminConfigDiagnostics;
   counts: {
     totalStations: number;
     onlineStations: number;
@@ -545,34 +607,141 @@ export interface AdminOverviewResponse {
   recentJobs: PrintJobRecord[];
 }
 
-export async function fetchAdminSession(idToken: string): Promise<AdminSessionStatus> {
-  const res = await fetch(apiUrl('/api/admin/me'), {
-    cache: 'no-store',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
+function adminAuthHeaders(
+  idToken: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  return {
+    'X-Firebase-Auth': idToken,
+    ...(extra || {}),
+  };
+}
+
+function inferCodeFromHttpStatus(status: number): AdminSessionCode {
+  if (status === 401) return 'INVALID_TOKEN';
+  if (status === 403) return 'NOT_AUTHORIZED';
+  return 'BACKEND_UNAVAILABLE';
+}
+
+async function parseAdminJson<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
   const text = await res.text();
+  let data: Record<string, unknown> | null = null;
   try {
-    const data = JSON.parse(text) as AdminSessionStatus;
-    return data;
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
+    const isHtml = contentType.includes('text/html') || text.trim().startsWith('<!');
+    const msg = isHtml
+      ? 'Unable to reach the PrintDesk cloud API. Verify the backend connection and retry.'
+      : `Unexpected response from PrintDesk cloud server (HTTP ${res.status}).`;
+    throw new AdminApiError(msg, res.status, 'BACKEND_UNAVAILABLE', false);
+  }
+
+  if (!res.ok) {
+    const code =
+      typeof data?.code === 'string'
+        ? (data.code as AdminSessionCode)
+        : inferCodeFromHttpStatus(res.status);
+    const errMsg =
+      typeof data?.error === 'string'
+        ? data.error
+        : `Administrator request failed (HTTP ${res.status}).`;
+    const retryable = Boolean(data?.retryableWithRefresh) || res.status === 401;
+    throw new AdminApiError(errMsg, res.status, code, retryable);
+  }
+
+  return data as T;
+}
+
+export async function fetchAdminSession(idToken: string): Promise<AdminSessionStatus> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(apiUrl('/api/admin/me'), {
+      cache: 'no-store',
+      headers: adminAuthHeaders(idToken),
+      signal: controller.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const text = await res.text();
+    try {
+      const data = JSON.parse(text) as Partial<AdminSessionStatus>;
+      const fallbackCode: AdminSessionCode =
+        res.ok && data.isAdmin
+          ? 'AUTHORIZED'
+          : inferCodeFromHttpStatus(res.status);
+      return {
+        authenticated: Boolean(data.authenticated),
+        isAdmin: Boolean(data.isAdmin),
+        code: (data.code as AdminSessionCode) || fallbackCode,
+        httpStatus: res.status,
+        retryableWithRefresh:
+          typeof data.retryableWithRefresh === 'boolean'
+            ? data.retryableWithRefresh
+            : res.status === 401,
+        uid: data.uid,
+        email: data.email ?? null,
+        name: data.name ?? null,
+        error: data.error,
+      };
+    } catch {
+      const isHtml = contentType.includes('text/html') || text.trim().startsWith('<!');
+      const configError = getBackendConfigErrorMessage();
+      return {
+        authenticated: false,
+        isAdmin: false,
+        code: 'BACKEND_UNAVAILABLE',
+        httpStatus: res.status,
+        error:
+          configError ||
+          (isHtml
+            ? 'Cloud backend could not be reached for administrator verification. Please check backend connectivity and retry.'
+            : `Cloud backend returned an unexpected response (HTTP ${res.status}). Please retry.`),
+      };
+    }
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const configError = getBackendConfigErrorMessage();
     return {
       authenticated: false,
       isAdmin: false,
-      error: `Unable to verify administrator session (HTTP ${res.status}).`,
+      code: 'BACKEND_UNAVAILABLE',
+      httpStatus: 0,
+      error:
+        configError ||
+        (isAbort
+          ? 'Connection to the PrintDesk cloud server timed out. Please retry.'
+          : 'Unable to reach the PrintDesk cloud server. Please check your connection and retry.'),
     };
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
 export async function fetchAdminOverview(idToken: string): Promise<AdminOverviewResponse> {
-  const res = await fetch(apiUrl('/api/admin/overview'), {
-    cache: 'no-store',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
-  return parseJson<AdminOverviewResponse>(res);
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(apiUrl('/api/admin/overview'), {
+      cache: 'no-store',
+      headers: adminAuthHeaders(idToken),
+      signal: controller.signal,
+    });
+    return await parseAdminJson<AdminOverviewResponse>(res);
+  } catch (err: unknown) {
+    if (err instanceof AdminApiError) throw err;
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    throw new AdminApiError(
+      isAbort
+        ? 'Loading administrator overview timed out. Please retry.'
+        : 'Unable to reach the PrintDesk cloud server. Please retry.',
+      0,
+      'BACKEND_UNAVAILABLE',
+      false
+    );
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 export async function adminToggleStationUploads(
@@ -584,14 +753,11 @@ export async function adminToggleStationUploads(
     apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/toggle-uploads`),
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
+      headers: adminAuthHeaders(idToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ uploadsEnabled }),
     }
   );
-  const data = await parseJson<{ station: PcStationConfig }>(res);
+  const data = await parseAdminJson<{ station: PcStationConfig }>(res);
   return data.station;
 }
 
@@ -601,11 +767,9 @@ export async function adminRotateStationQr(
 ): Promise<PcStationConfig> {
   const res = await fetch(apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/rotate-qr`), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers: adminAuthHeaders(idToken),
   });
-  const data = await parseJson<{ station: PcStationConfig }>(res);
+  const data = await parseAdminJson<{ station: PcStationConfig }>(res);
   return data.station;
 }
 
@@ -617,12 +781,10 @@ export async function adminClearStationDocuments(
     apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}/clear-documents`),
     {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
+      headers: adminAuthHeaders(idToken),
     }
   );
-  const data = await parseJson<{ result: { clearedJobs: number; deletedFiles: number } }>(res);
+  const data = await parseAdminJson<{ result: { clearedJobs: number; deletedFiles: number } }>(res);
   return data.result;
 }
 
@@ -632,11 +794,9 @@ export async function adminDeleteStation(
 ): Promise<{ pcId: string; deletedFiles: number }> {
   const res = await fetch(apiUrl(`/api/admin/stations/${encodeURIComponent(pcId)}`), {
     method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers: adminAuthHeaders(idToken),
   });
-  return parseJson<{ pcId: string; deletedFiles: number }>(res);
+  return parseAdminJson<{ pcId: string; deletedFiles: number }>(res);
 }
 
 export async function adminTriggerExpiredCleanup(
@@ -644,10 +804,9 @@ export async function adminTriggerExpiredCleanup(
 ): Promise<{ expiredDeleted: number; expiredFailed: number }> {
   const res = await fetch(apiUrl('/api/admin/cleanup-expired'), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers: adminAuthHeaders(idToken),
   });
-  return parseJson<{ expiredDeleted: number; expiredFailed: number }>(res);
+  return parseAdminJson<{ expiredDeleted: number; expiredFailed: number }>(res);
 }
+
 

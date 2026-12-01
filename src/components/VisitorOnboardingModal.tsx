@@ -2,16 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, Check } from 'lucide-react';
 import { PrintDeskLogo } from './PrintDeskLogo';
 import { getTimeBasedGreeting, saveStoredOperatorUsername } from './OperatorGreeting';
+import { SiteFooter, type FooterWorkspaceSection, type LegalRoutePath } from './SiteFooter';
+import { useShortcuts } from '../context/ShortcutContext';
 
 interface VisitorOnboardingModalProps {
   onComplete: (name: string) => void;
+  onNavigateAdmin?: () => void;
+  onNavigateLegal?: (path: LegalRoutePath) => void;
 }
 
 type ModalPhase = 'entering' | 'idle' | 'confirming' | 'exiting';
 
 const MAX_NAME_LENGTH = 40;
 
-export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({ onComplete }) => {
+export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({
+  onComplete,
+  onNavigateAdmin,
+  onNavigateLegal,
+}) => {
+  const { setHelpOpen } = useShortcuts();
   const [nameInput, setNameInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [shakeCount, setShakeCount] = useState(0);
@@ -19,6 +28,7 @@ export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({ 
   const [confirmedName, setConfirmedName] = useState('');
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const submittedRef = useRef(false);
   const timersRef = useRef<number[]>([]);
 
@@ -91,18 +101,34 @@ export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({ 
   const isExiting = phase === 'exiting';
   const isConfirming = phase === 'confirming';
 
+  const handleFooterWorkspaceAttempt = (_section: FooterWorkspaceSection) => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    triggerValidationError('Enter your display name above first to open the PrintDesk workspace.');
+  };
+
+  const handleScrollToTop = () => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    inputRef.current?.focus();
+  };
+
   return (
     <div
-      className={`fixed inset-0 z-50 bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 overflow-y-auto transition-opacity duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+      ref={scrollContainerRef}
+      className={`pd-canvas-bg fixed inset-0 z-50 bg-[#F3F5F8] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 overflow-y-auto overflow-x-hidden transition-opacity duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
         isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
+      <div className="min-h-full w-full flex flex-col">
+        <div
+          id="intro-top"
+          className="min-h-[100dvh] w-full flex items-center justify-center p-3 sm:p-5"
+        >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
         aria-describedby="onboarding-description"
-        className={`w-full max-w-lg bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-2xl overflow-hidden shadow-sm transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+        className={`pd-card-3d w-full max-w-lg bg-white dark:bg-[#141B28] border border-slate-200 dark:border-[#243044] rounded-2xl overflow-hidden transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
           isEntering
             ? 'opacity-0 translate-y-2 scale-[0.985]'
             : isExiting
@@ -233,10 +259,10 @@ export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({ 
             <button
               type="submit"
               disabled={isTransitioningOut}
-              className={`h-11 px-6 rounded-lg text-sm font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-[transform,background-color,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/40 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#111722] disabled:cursor-default ${
+              className={`h-11 px-6 rounded-lg text-sm font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-default ${
                 isConfirming || isExiting
-                  ? 'bg-emerald-600 scale-[0.98]'
-                  : 'bg-blue-600 hover:bg-blue-500 active:scale-[0.98]'
+                  ? 'pd-success-pop bg-emerald-600'
+                  : 'pd-btn-primary'
               }`}
             >
               {isConfirming || isExiting ? (
@@ -253,6 +279,18 @@ export const VisitorOnboardingModal: React.FC<VisitorOnboardingModalProps> = ({ 
             </button>
           </div>
         </form>
+      </div>
+        </div>
+
+        {/* Seamless Premium Footer at the bottom of the first-time intro page */}
+        <SiteFooter
+          onNavigateWorkspace={handleFooterWorkspaceAttempt}
+          onNavigateAdmin={onNavigateAdmin}
+          onNavigateLegal={onNavigateLegal}
+          onOpenShortcuts={() => setHelpOpen(true)}
+          onScrollToSection={handleScrollToTop}
+          hiddenDuringTransition={isConfirming || isExiting}
+        />
       </div>
     </div>
   );
